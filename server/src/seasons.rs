@@ -229,7 +229,7 @@ async fn award(
 /// Se la stagione attiva è scaduta (rispetto a `at`) la chiude, assegna premi
 /// e apre la successiva. Restituisce la stagione chiusa.
 pub async fn rollover_if_due(db: &SqlitePool, days: i64, at: i64) -> sqlx::Result<Option<Season>> {
-    let mut tx = db.begin().await?;
+    let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
     let season = current(&mut tx, days).await?;
     if at < season.ends_at {
         // Conferma comunque: `current` può aver appena aperto la prima stagione.

@@ -19,6 +19,7 @@ from PIL import Image
 sys.path.insert(0, str(Path(__file__).parent))
 
 import artkit  # noqa: E402
+import newclasses  # noqa: E402
 from pixellab_import import PEOPLE  # noqa: E402
 
 HERE = Path(__file__).parent
@@ -44,18 +45,22 @@ def red_team(im: Image.Image) -> Image.Image:
 
 
 def main() -> None:
-    atlas = Image.new("RGBA", (P * len(artkit.CLASS_ORDER), P * 2 * len(PEOPLE)), (0, 0, 0, 0))
+    order = [*artkit.CLASS_ORDER, *newclasses.NEW]
+    atlas = Image.new("RGBA", (P * len(order), P * 2 * len(PEOPLE)), (0, 0, 0, 0))
     found = 0
-    for c, cls in enumerate(artkit.CLASS_ORDER):
+    for c, cls in enumerate(order):
         for p, people in enumerate(PEOPLE):
             src = SRC / f"{people}_{cls}.png"
             if src.exists():
                 found += 1
             else:
                 src = SRC / f"human_{cls}.png"
-            if not src.exists():
+            if src.exists():
+                im = Image.open(src).convert("RGBA")
+            elif cls in newclasses.NEW:  # ricavato dal ritratto della classe madre
+                im = newclasses.portrait(cls, Image.open(SRC / f"human_{newclasses.PARENT[cls]}.png"))
+            else:
                 continue
-            im = Image.open(src).convert("RGBA")
             atlas.alpha_composite(im, (c * P, p * 2 * P))
             atlas.alpha_composite(red_team(im), (c * P, (p * 2 + 1) * P))
     OUT.parent.mkdir(parents=True, exist_ok=True)

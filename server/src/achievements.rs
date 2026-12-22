@@ -61,7 +61,7 @@ pub struct Def {
 }
 
 /// Le categorie, nell'ordine in cui si mostrano.
-pub const CATEGORIES: [(&str, &str); 15] = [
+const BASE_CATEGORIES: [(&str, &str); 15] = [
     ("battaglia", "Battaglia"),
     ("classi", "Classi"),
     ("popoli", "Popoli"),
@@ -78,6 +78,11 @@ pub const CATEGORIES: [(&str, &str); 15] = [
     ("fedelta", "Fedeltà"),
     ("segreti", "Segreti"),
 ];
+
+/// Tutte le categorie: quelle di sempre e quelle di `feats.rs`.
+pub fn categories() -> Vec<(&'static str, &'static str)> {
+    [&BASE_CATEGORIES[..], &crate::feats::CATEGORIES[..]].concat()
+}
 
 fn biome_it(key: &str) -> &'static str {
     match key {
@@ -1658,6 +1663,7 @@ fn build() -> Vec<Def> {
         "champion_legendary",
         1,
     );
+    v.extend(crate::feats::build());
     v
 }
 
@@ -1793,6 +1799,7 @@ async fn refresh_live(conn: &mut SqliteConnection, account: i64) -> sqlx::Result
     if nodes as usize >= crate::campaign::total_nodes() {
         peak(conn, account, "campaign_done", 1).await?;
     }
+    collect(conn, account).await?;
     // Derivati: quante classi raggiunte, quanti popoli, quanti ambienti vinti.
     let c = counters(conn, account).await?;
     let count = |prefix: &str| {
@@ -1803,6 +1810,63 @@ async fn refresh_live(conn: &mut SqliteConnection, account: i64) -> sqlx::Result
     set(conn, account, "classes_reached", count("class_reached:")).await?;
     set(conn, account, "peoples_recruited", count("people:")).await?;
     set(conn, account, "biomes_won", count("biome_win:")).await?;
+    set(conn, account, "combo_kinds", count("combo:")).await?;
+    set(conn, account, "reflex_kinds", count("reflex:")).await?;
+    set(conn, account, "omens_won", count("omen_win:")).await?;
+    set(conn, account, "bases_seen", count("base:")).await?;
+    set(conn, account, "legends_seen", count("legend:")).await?;
+    set(conn, account, "sets_seen", count("set:")).await?;
+    set(conn, account, "gem_kinds", count("gem:")).await?;
+    set(conn, account, "rune_kinds", count("rune:")).await?;
+    let done = c
+        .iter()
+        .filter(|(k, v)| k.starts_with("job_rank:") && **v >= tactica_core::job::MAX_RANK as i64)
+        .count() as i64;
+    set(conn, account, "jobs_mastered", done).await?;
+    Ok(())
+}
+
+/// Collezioni: segna basi, unici, completi e gemme fra le cose possedute.
+async fn collect(conn: &mut SqliteConnection, account: i64) -> sqlx::Result<()> {
+    use tactica_core::gear::ItemRef;
+    let have = counters(conn, account).await?;
+    let mut keys: Vec<String> =
+        sqlx::query_scalar("SELECT item FROM inventory WHERE account_id = ? AND qty > 0")
+            .bind(account)
+            .fetch_all(&mut *conn)
+            .await?;
+    let worn: Vec<String> = sqlx::query_scalar("SELECT equipment FROM roster WHERE account_id = ?")
+        .bind(account)
+        .fetch_all(&mut *conn)
+        .await?;
+    let mut best_set = 0;
+    for w in &worn {
+        let items = crate::db::parse_items(w);
+        let n = tactica_core::sets::worn(&items).iter().map(|s| s.1).max();
+        best_set = best_set.max(n.unwrap_or(0) as i64);
+        keys.extend(items.iter().map(ItemRef::key));
+    }
+    if best_set > have.get("best_set").copied().unwrap_or(0) {
+        peak(conn, account, "best_set", best_set).await?;
+    }
+    let mut seen: HashSet<String> = HashSet::new();
+    for i in keys.iter().filter_map(|k| ItemRef::from_key(k)) {
+        if let Some(g) = i.gear() {
+            seen.insert(format!("base:{}", g.base().code));
+            if let Some(l) = g.legend() {
+                seen.insert(format!("legend:{}", l.code));
+            }
+            if let Some(s) = g.set() {
+                seen.insert(format!("set:{}", s.code));
+            }
+        }
+        if let ItemRef::Gem(g) = i {
+            seen.insert(format!("gem:{}", g.kind.code()));
+        }
+    }
+    for k in seen.iter().filter(|k| !have.contains_key(*k)) {
+        peak(conn, account, k, 1).await?;
+    }
     Ok(())
 }
 
@@ -1923,6 +1987,16 @@ pub async fn after_match(
     let (mut revives, mut items_used, mut abilities, mut moves, mut mp, mut resisted) =
         (0i64, 0i64, 0i64, 0i64, 0i64, 0i64);
     let mut lava = 0i64;
+    // Espansione: critici, reazioni elementali, riflessi, spinte, campi.
+    let (mut crits, mut shoves, mut falls, mut endured, mut field_damage) =
+        (0i64, 0i64, 0i64, 0i64, 0i64);
+    let mut combos: HashMap<&'static str, i64> = HashMap::new();
+    let mut reflexes: HashMap<&'static str, i64> = HashMap::new();
+    let mut fields: HashMap<&'static str, i64> = HashMap::new();
+    let mut elements: HashMap<&'static str, i64> = HashMap::new();
+    let (mut gems, mut cursed) = (0i64, 0i64);
+    // Chi sta agendo (per i campi e le spinte, che non dicono di chi sono).
+    let mut acting: Option<u32> = None;
     let mut loot_rarity: HashMap<u32, String> = HashMap::new();
     let mut loot: HashMap<String, i64> = HashMap::new();
     let mut loot_total = 0i64;
@@ -1946,10 +2020,17 @@ pub async fn after_match(
             Event::TurnStarted { .. } | Event::AbilityUsed { .. } | Event::ItemUsed { .. } => {
                 best_action_kills = best_action_kills.max(action_kills);
                 action_kills = 0;
-                if let Event::AbilityUsed { unit, .. } = e
+                acting = match e {
+                    Event::AbilityUsed { unit, .. } | Event::ItemUsed { unit, .. } => Some(*unit),
+                    _ => None,
+                };
+                if let Event::AbilityUsed { unit, ability, .. } = e
                     && mine.contains(unit)
                 {
                     abilities += 1;
+                    if let Some(x) = ability.def().element {
+                        *elements.entry(x.key()).or_default() += 1;
+                    }
                 }
                 if let Event::ItemUsed { unit, .. } = e
                     && mine.contains(unit)
@@ -1959,12 +2040,38 @@ pub async fn after_match(
             }
             Event::Moved { unit, .. } if mine.contains(unit) => moves += 1,
             Event::Damaged {
-                unit, by, amount, ..
+                unit,
+                by,
+                amount,
+                crit,
+                combo,
+                ..
             } => {
                 last_by.insert(*unit, *by);
                 if mine.contains(by) && team_of(*unit) != Some(seat.team) {
                     max_hit = max_hit.max(*amount as i64);
+                    crits += *crit as i64;
+                    if let Some(c) = combo {
+                        *combos.entry(c.key()).or_default() += 1;
+                    }
                 }
+            }
+            Event::Reacted { unit, reflex } if mine.contains(unit) => {
+                *reflexes.entry(reflex.key()).or_default() += 1;
+            }
+            Event::Pushed { unit, fall, .. }
+                if acting.is_some_and(|a| mine.contains(&a))
+                    && team_of(*unit) != Some(seat.team) =>
+            {
+                shoves += 1;
+                falls += (*fall > 0) as i64;
+            }
+            Event::Endured { unit } if mine.contains(unit) => endured += 1,
+            Event::FieldSet { kind, .. } if acting.is_some_and(|a| mine.contains(&a)) => {
+                *fields.entry(kind.key()).or_default() += 1;
+            }
+            Event::FieldDamage { unit, amount, .. } if team_of(*unit) != Some(seat.team) => {
+                field_damage += *amount as i64;
             }
             Event::Defeated { unit } => {
                 if mine.contains(unit) {
@@ -1991,8 +2098,12 @@ pub async fn after_match(
             Event::LootDropped { unit, rarity, .. } => {
                 loot_rarity.insert(*unit, format!("{rarity:?}").to_lowercase());
             }
-            Event::LootPicked { unit, from, .. } if mine.contains(unit) => {
+            Event::LootPicked {
+                unit, from, item, ..
+            } if mine.contains(unit) => {
                 loot_total += 1;
+                gems += (item.slot() == tactica_core::item::Slot::Gem) as i64;
+                cursed += item.gear().is_some_and(|g| g.flaw().is_some()) as i64;
                 let r = loot_rarity
                     .get(from)
                     .cloned()
@@ -2078,6 +2189,32 @@ pub async fn after_match(
     bump(conn, acc, "loot", loot_total).await?;
     for (r, n) in &loot {
         bump(conn, acc, &format!("loot:{r}"), *n).await?;
+    }
+    bump(conn, acc, "crits", crits).await?;
+    bump(conn, acc, "combos", combos.values().sum()).await?;
+    for (k, n) in &combos {
+        bump(conn, acc, &format!("combo:{k}"), *n).await?;
+    }
+    bump(conn, acc, "reflexes", reflexes.values().sum()).await?;
+    for (k, n) in &reflexes {
+        bump(conn, acc, &format!("reflex:{k}"), *n).await?;
+    }
+    bump(conn, acc, "fields_set", fields.values().sum()).await?;
+    for (k, n) in &fields {
+        bump(conn, acc, &format!("field:{k}"), *n).await?;
+    }
+    for (k, n) in &elements {
+        bump(conn, acc, &format!("element:{k}"), *n).await?;
+    }
+    bump(conn, acc, "shoves", shoves).await?;
+    bump(conn, acc, "cliff_falls", falls).await?;
+    bump(conn, acc, "endured", endured).await?;
+    bump(conn, acc, "field_damage", field_damage).await?;
+    bump(conn, acc, "gems_found", gems).await?;
+    bump(conn, acc, "cursed_seen", cursed).await?;
+    if let Some(o) = battle.omen.filter(|_| win) {
+        bump(conn, acc, "omen_wins", 1).await?;
+        bump(conn, acc, &format!("omen_win:{}", o.key()), 1).await?;
     }
     peak(conn, acc, "max_hit", max_hit).await?;
     peak(
@@ -2315,7 +2452,7 @@ async fn book(
         })
         .collect();
     Ok(Book {
-        categories: CATEGORIES.to_vec(),
+        categories: categories(),
         unlocked: got.len(),
         total: catalog().len(),
         coins,
@@ -2329,7 +2466,7 @@ async fn public_catalog(State(s): State<AppState>) -> ApiResult<Json<Book>> {
 }
 
 async fn mine(State(s): State<AppState>, user: AuthUser) -> ApiResult<Json<Book>> {
-    let mut tx = s.db.begin().await?;
+    let mut tx = s.db.begin_with("BEGIN IMMEDIATE").await?;
     check(&mut tx, user.id).await?;
     tx.commit().await?;
     let mut conn = s.db.acquire().await?;
@@ -2378,7 +2515,7 @@ pub async fn unseen(conn: &mut SqliteConnection, account: i64) -> sqlx::Result<V
 /// far fallire l'azione del giocatore: si registra e basta.
 pub async fn record(db: &sqlx::SqlitePool, account: i64, bumps: &[(&str, i64)]) {
     let res: sqlx::Result<()> = async {
-        let mut tx = db.begin().await?;
+        let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
         for (k, n) in bumps {
             bump(&mut tx, account, k, *n).await?;
         }
@@ -2401,7 +2538,7 @@ mod tests {
         assert!(cat.len() >= 120, "solo {} traguardi", cat.len());
         let ids: HashSet<&str> = cat.iter().map(|d| d.id.as_str()).collect();
         assert_eq!(ids.len(), cat.len(), "identificativi duplicati");
-        for (k, _) in CATEGORIES {
+        for (k, _) in categories() {
             assert!(cat.iter().any(|d| d.category == k), "categoria vuota: {k}");
         }
         // Ogni contatore usato da un traguardo è alimentato da qualche parte
@@ -2415,6 +2552,10 @@ mod tests {
             include_str!("stats.rs"),
             include_str!("seasons.rs"),
             include_str!("tournaments.rs"),
+            include_str!("market.rs"),
+            include_str!("merchants.rs"),
+            include_str!("nemesis.rs"),
+            include_str!("jobs.rs"),
         ]
         .concat();
         for d in cat {

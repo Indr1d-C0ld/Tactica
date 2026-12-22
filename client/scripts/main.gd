@@ -13,6 +13,9 @@ extends Control
 ##   --test-panel          con --autoplay: chiude otto turni con clic veri sui
 ##                         pulsanti, anche col pannello pieno (0 se ci riesce)
 ##   --seed=N              con --offline: mappa e battaglia sempre uguali
+##   --paced               con --autoplay: le scene durano quanto in una partita vera
+##   --film=MS             con --shots e --paced: un fotogramma ogni MS millisecondi
+##                         (al massimo 60), per rivedere effetti e animazioni
 ##   --test-view           con --autoplay --offline (serve lo schermo): misura quante
 ##                         caselle evidenziate e quanta parte delle unità si vedono
 ##   --test-reconnect      con --autoplay e un server: fa cadere la connessione a
@@ -215,6 +218,29 @@ func _frame(name: String) -> StyleBoxTexture:
 	return s
 
 
+## Rullino (`--film=MS`): fotogrammi della battaglia a intervalli regolari,
+## tenuti in memoria e salvati alla fine per non rallentare la scena.
+var _film_t := 0.0
+var _film_wait := 0.0
+var _film: Array[Image] = []
+
+func _process(delta: float) -> void:
+	if not opts.has("film") or not (current is BattleScreen):
+		return
+	if _film_wait < float(opts.get("film-from", "0")):
+		_film_wait += delta
+		return
+	_film_t += delta * 1000.0
+	if _film_t >= float(opts["film"]):
+		_film_t = 0.0
+		_film.append(get_viewport().get_texture().get_image())
+		if _film.size() >= 60:
+			var dir := str(opts.get("shots", "."))
+			for i in _film.size():
+				_film[i].save_png("%s/film_%02d.png" % [dir, i])
+			finish(0, "FILM")
+
+
 func _parse_args() -> void:
 	for a in OS.get_cmdline_user_args():
 		if not a.begins_with("--"):
@@ -268,11 +294,23 @@ func start_local_battle() -> void:
 	_switch(s)
 
 
+## Aspetta che un fotogramma sia disegnato. Una finestra ridotta a icona non
+## disegna da sola: lì il fotogramma si chiede apposta, altrimenti l'attesa
+## non finirebbe mai.
+func drawn() -> void:
+	var done := [false]
+	RenderingServer.frame_post_draw.connect(func() -> void: done[0] = true, CONNECT_ONE_SHOT)
+	while not done[0]:
+		await get_tree().process_frame
+		if not done[0] and not DisplayServer.window_can_draw():
+			RenderingServer.force_draw(false)
+
+
 ## Salva una schermata se richiesto da `--shots`.
 func shot(name: String) -> void:
 	if not opts.has("shots"):
 		return
-	await RenderingServer.frame_post_draw
+	await drawn()
 	var dir := str(opts["shots"])
 	DirAccess.make_dir_recursive_absolute(dir)
 	var path := "%s/%s.png" % [dir, name]
@@ -285,7 +323,7 @@ func autoplay_after_battle(summary: String) -> void:
 	show_menu()
 	await get_tree().create_timer(1.0).timeout
 	if str(opts.get("mode", "")) in ["coop", "war"] and current != null:
-		current._tabs.current_tab = 3
+		await current.open_tab("Clan")
 	if str(opts.get("mode", "")) == "campaign":
 		show_world()
 	await get_tree().create_timer(1.5).timeout

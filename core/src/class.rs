@@ -31,6 +31,12 @@ impl Stats {
         evade: 0,
     };
 
+    /// Movimento in più (utile nelle tabelle costanti).
+    pub const fn plus_mov(mut self, n: i32) -> Stats {
+        self.mov += n;
+        self
+    }
+
     pub fn plus(self, o: Stats) -> Stats {
         Stats {
             max_hp: self.max_hp + o.max_hp,
@@ -48,7 +54,7 @@ impl Stats {
 }
 
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Class {
     Vanguard,
     Scout,
@@ -62,6 +68,14 @@ pub enum Class {
     Alchemist,
     Geomancer,
     Summoner,
+    Ascetic,
+    Necromancer,
+    Chronomancer,
+    Bladedancer,
+    Berserker,
+    Engineer,
+    Stormcaller,
+    Oracle,
 }
 
 pub const MAX_LEVEL: i32 = 50;
@@ -75,7 +89,7 @@ pub struct Requirement {
 }
 
 impl Class {
-    pub const ALL: [Class; 12] = [
+    pub const ALL: [Class; 20] = [
         Class::Vanguard,
         Class::Scout,
         Class::Arcanist,
@@ -88,6 +102,14 @@ impl Class {
         Class::Alchemist,
         Class::Geomancer,
         Class::Summoner,
+        Class::Ascetic,
+        Class::Necromancer,
+        Class::Chronomancer,
+        Class::Bladedancer,
+        Class::Berserker,
+        Class::Engineer,
+        Class::Stormcaller,
+        Class::Oracle,
     ];
 
     /// Chiave stabile per database e protocollo.
@@ -105,6 +127,14 @@ impl Class {
             Class::Alchemist => "alchemist",
             Class::Geomancer => "geomancer",
             Class::Summoner => "summoner",
+            Class::Ascetic => "ascetic",
+            Class::Necromancer => "necromancer",
+            Class::Chronomancer => "chronomancer",
+            Class::Bladedancer => "bladedancer",
+            Class::Berserker => "berserker",
+            Class::Engineer => "engineer",
+            Class::Stormcaller => "stormcaller",
+            Class::Oracle => "oracle",
         }
     }
 
@@ -126,6 +156,14 @@ impl Class {
             Class::Alchemist => "Alchimista",
             Class::Geomancer => "Geomante",
             Class::Summoner => "Invocatore",
+            Class::Ascetic => "Asceta",
+            Class::Necromancer => "Negromante",
+            Class::Chronomancer => "Cronomante",
+            Class::Bladedancer => "Danzalame",
+            Class::Berserker => "Berserker",
+            Class::Engineer => "Artificiere",
+            Class::Stormcaller => "Tempestario",
+            Class::Oracle => "Oracolo",
         }
     }
 
@@ -145,6 +183,14 @@ impl Class {
             Class::Alchemist => &[Lob],
             Class::Geomancer => &[Landslide],
             Class::Summoner => &[Spark],
+            Class::Ascetic => &[Palm],
+            Class::Necromancer => &[ShadowBite],
+            Class::Chronomancer => &[Tick],
+            Class::Bladedancer => &[BladeStep],
+            Class::Berserker => &[RagingBlow],
+            Class::Engineer => &[NailShot],
+            Class::Stormcaller => &[Gust],
+            Class::Oracle => &[Omen],
         }
     }
 
@@ -152,7 +198,9 @@ impl Class {
     pub fn learnable(self) -> &'static [AbilityId] {
         use AbilityId::*;
         match self {
-            Class::Vanguard => &[Sweep, Charge, Rally, LegSweep, Bulwark, Cleave],
+            Class::Vanguard => &[
+                Sweep, Charge, Rally, LegSweep, Bulwark, Cleave, ArmorBreak, Shove,
+            ],
             Class::Scout => &[
                 AimedShot,
                 Volley,
@@ -160,6 +208,8 @@ impl Class {
                 PiercingArrow,
                 HushArrow,
                 BrambleSnare,
+                MarkShot,
+                FlameArrow,
             ],
             Class::Arcanist => &[
                 Frost,
@@ -170,18 +220,52 @@ impl Class {
                 Thunderstorm,
                 ArcaneHush,
                 Meteor,
+                Torrent,
+                StoneSpear,
             ],
             Class::Mender => &[
-                Radiance, GreatMend, Aegis, Sprout, Purify, Prayer, HolyRay, Return,
+                Radiance, GreatMend, Aegis, Sprout, Purify, Prayer, HolyRay, Return, LightVeil,
             ],
-            Class::Runeblade => &[DrainBlade, FrostEdge, FlameEdge, StormEdge, RuneSeal],
-            Class::Warden => &[Sanctuary, Judgment, Chains, ShieldWall, LightHammer, Vow],
-            Class::Shadowblade => &[SleepBlade, VenomFang, BladeDance, ShadowVeil],
-            Class::Dragoon => &[DiveStrike, DragonLance, Roar, DragonWings],
-            Class::Bard => &[WarSong, Lullaby, Dirge, Hymn],
-            Class::Alchemist => &[Blastmix, ToxicFumes, Panacea, Tonic],
-            Class::Geomancer => &[Quicksand, Earthquake, Stoneskin, Sap],
-            Class::Summoner => &[FireSpirit, FrostSpirit, ThunderSpirit, DawnSpirit],
+            Class::Runeblade => &[
+                DrainBlade, FrostEdge, FlameEdge, StormEdge, RuneSeal, GaleEdge,
+            ],
+            Class::Warden => &[
+                Sanctuary,
+                Judgment,
+                Chains,
+                ShieldWall,
+                LightHammer,
+                Vow,
+                HallowedGround,
+            ],
+            Class::Shadowblade => &[
+                SleepBlade,
+                VenomFang,
+                BladeDance,
+                ShadowVeil,
+                Cloak,
+                Assassinate,
+            ],
+            Class::Dragoon => &[DiveStrike, DragonLance, Roar, DragonWings, DragonBreath],
+            Class::Bard => &[WarSong, Lullaby, Dirge, Hymn, Elegy],
+            Class::Alchemist => &[Blastmix, ToxicFumes, Panacea, Tonic, Acid],
+            Class::Geomancer => &[Quicksand, Earthquake, Stoneskin, Sap, Brambles],
+            Class::Summoner => &[
+                FireSpirit,
+                FrostSpirit,
+                ThunderSpirit,
+                DawnSpirit,
+                AbyssSpirit,
+                ShadeSpirit,
+            ],
+            Class::Ascetic => &[Flurry, Roundhouse, Shockwave, InnerBreath, PressurePoint],
+            Class::Necromancer => &[Curse, DoomCall, SoulSiphon, Miasma, BloodPact],
+            Class::Chronomancer => &[Quicken, Stasis, TimeTheft, Rewind, TimePush],
+            Class::Bladedancer => &[Pirouette, VeilDance, IronDance, Flourish, GrandFinale],
+            Class::Berserker => &[WarCry, Groundbreaker, Cleaver, Bloodthirst, BullRush],
+            Class::Engineer => &[Snare, SmokeBomb, FireGrenade, Harpoon, ReactivePlate],
+            Class::Stormcaller => &[Wave, Cyclone, Rain, BallLightning, SeaMist],
+            Class::Oracle => &[Revelation, FallingStar, FateVeil, BlindingLight, Consecrate],
         }
     }
 
@@ -220,8 +304,63 @@ impl Class {
                 level: 10,
                 mastered: &[(Class::Arcanist, 3), (Class::Mender, 1)],
             }),
+            Class::Ascetic => Some(Requirement {
+                level: 5,
+                mastered: &[(Class::Vanguard, 1), (Class::Scout, 1)],
+            }),
+            Class::Necromancer => Some(Requirement {
+                level: 8,
+                mastered: &[(Class::Arcanist, 2), (Class::Mender, 1)],
+            }),
+            Class::Chronomancer => Some(Requirement {
+                level: 10,
+                mastered: &[(Class::Arcanist, 2), (Class::Bard, 1)],
+            }),
+            Class::Bladedancer => Some(Requirement {
+                level: 8,
+                mastered: &[(Class::Scout, 1), (Class::Bard, 1)],
+            }),
+            Class::Berserker => Some(Requirement {
+                level: 6,
+                mastered: &[(Class::Vanguard, 2)],
+            }),
+            Class::Engineer => Some(Requirement {
+                level: 7,
+                mastered: &[(Class::Scout, 2), (Class::Alchemist, 1)],
+            }),
+            Class::Stormcaller => Some(Requirement {
+                level: 7,
+                mastered: &[(Class::Arcanist, 1), (Class::Scout, 1)],
+            }),
+            Class::Oracle => Some(Requirement {
+                level: 9,
+                mastered: &[(Class::Mender, 2), (Class::Arcanist, 1)],
+            }),
             _ => None,
         }
+    }
+
+    /// Combatte soprattutto in mischia?
+    pub fn is_melee(self) -> bool {
+        matches!(
+            self,
+            Class::Vanguard
+                | Class::Runeblade
+                | Class::Warden
+                | Class::Shadowblade
+                | Class::Dragoon
+                | Class::Ascetic
+                | Class::Bladedancer
+                | Class::Berserker
+        )
+    }
+
+    /// Classe che cura e sostiene i compagni.
+    pub fn is_support(self) -> bool {
+        matches!(
+            self,
+            Class::Mender | Class::Bard | Class::Alchemist | Class::Oracle
+        )
     }
 
     pub fn is_base(self) -> bool {
@@ -251,7 +390,10 @@ impl Class {
                 let parts: Vec<String> = r
                     .mastered
                     .iter()
-                    .map(|(c, n)| format!("{n} abilità di {} padroneggiate", c.name()))
+                    .map(|(c, n)| {
+                        let end = if *n == 1 { "a" } else { "e" };
+                        format!("{n} abilità di {} padroneggiat{end}", c.name())
+                    })
                     .collect();
                 format!("livello {}, {}", r.level, parts.join(", "))
             }
@@ -272,18 +414,26 @@ impl Class {
             evade,
         };
         match self {
-            Class::Vanguard => s(110, 12, 16, 12, 6, 8, 9, 4, 2, 5),
+            Class::Vanguard => s(112, 12, 17, 12, 6, 8, 9, 4, 2, 5),
             Class::Scout => s(85, 16, 14, 8, 7, 8, 12, 5, 3, 15),
-            Class::Arcanist => s(70, 40, 7, 6, 17, 12, 10, 3, 2, 5),
-            Class::Mender => s(75, 36, 8, 7, 14, 13, 10, 4, 2, 8),
-            Class::Runeblade => s(95, 24, 15, 10, 13, 10, 10, 4, 2, 8),
-            Class::Warden => s(125, 26, 13, 15, 12, 14, 10, 3, 2, 4),
-            Class::Shadowblade => s(88, 20, 15, 8, 8, 9, 13, 5, 3, 18),
-            Class::Dragoon => s(112, 14, 17, 13, 5, 8, 9, 4, 5, 6),
+            Class::Arcanist => s(70, 40, 7, 6, 16, 12, 10, 3, 2, 5),
+            Class::Mender => s(74, 36, 8, 7, 13, 13, 10, 4, 2, 8),
+            Class::Runeblade => s(104, 26, 18, 11, 14, 11, 10, 4, 3, 9),
+            Class::Warden => s(126, 28, 15, 15, 13, 14, 10, 4, 2, 4),
+            Class::Shadowblade => s(94, 22, 17, 9, 8, 10, 13, 5, 3, 18),
+            Class::Dragoon => s(114, 16, 18, 13, 5, 9, 10, 4, 5, 6),
             Class::Bard => s(80, 34, 9, 8, 12, 12, 11, 4, 2, 10),
-            Class::Alchemist => s(88, 30, 11, 9, 13, 11, 10, 4, 2, 8),
-            Class::Geomancer => s(98, 30, 12, 11, 15, 12, 9, 4, 3, 7),
-            Class::Summoner => s(65, 52, 6, 6, 19, 14, 9, 3, 2, 5),
+            Class::Alchemist => s(90, 30, 12, 9, 13, 11, 10, 4, 2, 8),
+            Class::Geomancer => s(100, 32, 12, 11, 16, 12, 9, 4, 3, 7),
+            Class::Summoner => s(62, 48, 6, 6, 17, 13, 9, 3, 2, 5),
+            Class::Ascetic => s(104, 18, 15, 10, 8, 11, 12, 5, 3, 12),
+            Class::Necromancer => s(82, 46, 7, 8, 18, 13, 9, 4, 2, 5),
+            Class::Chronomancer => s(70, 38, 7, 7, 13, 12, 11, 4, 2, 7),
+            Class::Bladedancer => s(84, 22, 14, 8, 9, 10, 13, 5, 3, 16),
+            Class::Berserker => s(126, 12, 18, 9, 4, 7, 10, 4, 2, 4),
+            Class::Engineer => s(92, 24, 15, 10, 9, 9, 10, 4, 2, 8),
+            Class::Stormcaller => s(76, 38, 8, 7, 16, 11, 11, 4, 3, 8),
+            Class::Oracle => s(74, 38, 7, 7, 13, 14, 10, 4, 2, 7),
         }
     }
 
@@ -312,6 +462,14 @@ impl Class {
             Class::Alchemist => g(68, 22, 8, 8, 10, 10, 6),
             Class::Geomancer => g(80, 22, 9, 10, 14, 11, 5),
             Class::Summoner => g(52, 36, 4, 5, 17, 13, 5),
+            Class::Ascetic => g(82, 12, 13, 9, 6, 10, 8),
+            Class::Necromancer => g(58, 32, 4, 6, 16, 12, 5),
+            Class::Chronomancer => g(56, 30, 4, 6, 13, 12, 8),
+            Class::Bladedancer => g(70, 14, 13, 7, 7, 9, 9),
+            Class::Berserker => g(96, 6, 16, 8, 3, 5, 6),
+            Class::Engineer => g(74, 14, 13, 9, 7, 8, 6),
+            Class::Stormcaller => g(60, 28, 5, 6, 15, 10, 7),
+            Class::Oracle => g(62, 30, 5, 7, 13, 14, 6),
         }
     }
 

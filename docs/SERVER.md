@@ -51,14 +51,17 @@ Le rotte indicate con 🔒 richiedono l'header `Authorization: Bearer <token>`.
 | `GET /api/classes` | classi con requisiti di sblocco, statistiche al livello 1, abilità innate e imparabili (con soglia RP e oggetti che le insegnano) |
 | `GET /api/items` | catalogo degli oggetti: slot, classi, bonus, abilità insegnata, prezzo, disponibilità al negozio |
 | `GET /api/roster` 🔒 | elenco delle unità del roster |
-| `POST /api/roster` 🔒 `{name, class, people?}` | recluta un'unità di classe base (massimo 8), già equipaggiata con il kit iniziale. Classi base: `vanguard`, `scout`, `arcanist`, `mender` |
+| `POST /api/roster` 🔒 `{name, class, people?}` | recluta un'unità di classe base (massimo 12), già equipaggiata con il kit iniziale; riceve un carattere e una storia. Con il nome vuoto lo sceglie il server, secondo il popolo. Classi base: `vanguard`, `scout`, `arcanist`, `mender` |
 | `DELETE /api/roster/{id}` 🔒 | congeda un'unità; il suo equipaggiamento torna nell'inventario |
 | `PUT /api/roster/{id}/equipment` 🔒 `{items:[...]}` | imposta l'intero equipaggiamento (al massimo un oggetto per slot, adatto alla classe). Tutto o niente: i vecchi oggetti tornano nell'inventario, i nuovi ne vengono prelevati |
-| `PUT /api/roster/{id}/bag` 🔒 `{items:[...]}` | prepara la borsa di battaglia (al massimo 2 consumabili, presi dall'inventario; i precedenti vi tornano) |
+| `PUT /api/roster/{id}/bag` 🔒 `{items:[...]}` | prepara la borsa di battaglia (al massimo 2 consumabili, 4 per l'Alchimista, presi dall'inventario; i precedenti vi tornano) |
 | `PUT /api/roster/{id}/class` 🔒 `{class}` | cambia classe se è sbloccata (403 altrimenti, con il requisito); gli oggetti non adatti tornano nell'inventario |
+| `PUT /api/roster/{id}/job` 🔒 `{talents?, second?, reflex?}` | scelte di maestria: tre talenti (0 = nessuno, 1 o 2 = strada), seconda scuola e reazione (stringa vuota per toglierle). I campi assenti restano com'erano |
+| `GET /api/nemeses` 🔒 | le proprie nemesi, prima quelle ancora in giro |
 | `GET /api/inventory` 🔒 | monete e oggetti non equipaggiati |
 | `POST /api/shop/buy` 🔒 `{item}` | compra un oggetto (solo quelli marcati `in_shop`) |
 | `POST /api/shop/sell` 🔒 `{item}` | vende a metà prezzo un oggetto non equipaggiato |
+| `/api/craft…`, `/api/market…`, `/api/mail…`, `/api/merchants…` 🔒 | bottega, mercato, posta e mercanti: tabelle nelle sezioni dedicate |
 | `GET /api/players/{name}` | statistiche personali: vittorie, sconfitte, totali, classi, roster, ultime partite |
 | `GET /api/leaderboard?limit=20` | classifica ELO |
 | `GET /api/stats` | statistiche globali: classi (uso, % vittorie, medie), biomi, statuti |
@@ -107,7 +110,7 @@ L'indirizzo è quello della connessione. Se la connessione arriva da localhost, 
 
 **Messaggi WebSocket:** al massimo 16 KB l'uno (oltre, la connessione si chiude). Ogni connessione ha 10 messaggi al secondo in media, con una scorta di 30 per i picchi (le mosse in partita non contano: la partita le elabora una per volta e valgono solo nel proprio turno); quelli in eccesso vengono scartati con l'avviso «troppi messaggi», e dopo 100 scarti la connessione si chiude.
 
-**Versione del client:** il client manda la sua versione (`regole.protocollo`, es. `5.1`) nell'header `X-Tactica-Version` e nel parametro `v` del WebSocket. Se non coincide con quella del server, la risposta è `426` con l'invito a scaricare l'ultima versione; le richieste senza versione (curl, strumenti, test) passano. La versione unisce `RULES_VERSION` e `PROTOCOL_VERSION` di `tactica-core`: quando un aggiornamento rende inservibili i client vecchi (messaggi, snapshot o rotte cambiate) si incrementa `PROTOCOL_VERSION`, si pubblicano i nuovi pacchetti e si aggiorna il server.
+**Versione del client:** il client manda la sua versione (`regole.protocollo`, es. `6.1`) nell'header `X-Tactica-Version` e nel parametro `v` del WebSocket. Se non coincide con quella del server, la risposta è `426` con l'invito a scaricare l'ultima versione; le richieste senza versione (curl, strumenti, test) passano. La versione unisce `RULES_VERSION` e `PROTOCOL_VERSION` di `tactica-core`: quando un aggiornamento rende inservibili i client vecchi (messaggi, snapshot o rotte cambiate) si incrementa `PROTOCOL_VERSION`, si pubblicano i nuovi pacchetti e si aggiorna il server.
 
 **Password dimenticate:** non si raccolgono indirizzi email, quindi non c'è un recupero automatico; un amministratore la reimposta dal pannello. La schermata d'accesso lo spiega.
 
@@ -118,38 +121,44 @@ Ogni unità del roster riporta anche:
 - `equipment`: le chiavi degli oggetti equipaggiati;
 - `usable`: le abilità usabili in battaglia con la configurazione attuale;
 - `abilities`: l'avanzamento di ogni abilità (RP, soglia, padroneggiata, in addestramento);
-- `unlocked_classes`: le classi a cui l'unità può passare.
+- `unlocked_classes`: le classi a cui l'unità può passare;
+- `temper` e `story`: carattere e storia;
+- `jobs`: grado, punti e talenti di ogni classe praticata, con seconda scuola e reazione scelte.
 
 ## Progressione
 
-- **Classi:**
-  - base: Avanguardia, Esploratore, Arcanista, Guaritore;
-  - avanzate: Spadaruna, Custode, Lama d'ombra, Dragone, Bardo, Alchimista, Geomante, Invocatore.
+- **Classi:** quattro di base (Avanguardia, Esploratore, Arcanista, Guaritore) e sedici da sbloccare. Ogni classe ha Colpo, un'abilità innata e una propria scuola da imparare con l'equipaggiamento.
 
-  Ogni classe ha Colpo, un'abilità innata e una propria "scuola" di 3-8 abilità da imparare (tabella in «Abilità per scuola»).
+  Cambiando classe, gli oggetti non adatti e i consumabili che non entrano nella nuova borsa tornano nell'inventario. Le reclute partono sempre da una classe base.
 - **Risonanza:**
   - un oggetto equipaggiato che insegna un'abilità della scuola della classe attuale la rende subito usabile;
   - a fine partita l'abilità accumula punti risonanza (RP): 20 di base, più 10 se si vince, più 2 per azione fino a un massimo di 10 azioni;
-  - alla soglia (80-150 RP) l'abilità è padroneggiata: resta usabile senza l'oggetto finché l'unità è in quella classe.
-- **Classi avanzate:**
-  - **Spadaruna:** richiede il livello 5, 1 abilità di Avanguardia e 1 di Arcanista padroneggiate;
-  - **Custode:** richiede il livello 5, 1 abilità di Guaritore e 1 di Avanguardia padroneggiate;
-  - **Lama d'ombra:** livello 8, 2 di Esploratore e 1 di Spadaruna. Velocissima e sfuggente: colpi rapidi, veleno e sonno;
-  - **Dragone:** livello 8, 2 di Avanguardia e 1 di Custode. Salti e picchiate che superano qualsiasi dislivello;
-  - **Bardo:** livello 6, 2 di Guaritore e 1 di Esploratore. Canti ad area: rigenerazione, rapidità, sonno, lentezza;
-  - **Alchimista:** livello 6, 1 di Guaritore e 1 di Arcanista. Borsa da 4 consumabili (invece di 2) e consumabili più potenti del 50% (valori fissi e MAG minima delle pergamene);
-  - **Geomante:** livello 8, 1 di Custode e 2 di Arcanista. Frane, sabbie mobili, terremoti, pelle di pietra;
-  - **Invocatore:** livello 10, 3 di Arcanista e 1 di Guaritore. Invocazioni elementali enormi e una cura ad area, molto costose in MP.
-
-  Cambiando classe, i consumabili che non entrano nella nuova borsa tornano nell'inventario.
-
-  Le reclute partono sempre da una classe base.
+  - alla soglia l'abilità è padroneggiata: resta usabile senza l'oggetto finché l'unità è in quella classe, o la porta come seconda scuola.
+- **Maestria:** con gli stessi punti cresce il grado della classe giocata (1-10): talenti ai gradi 2, 5 e 8, seconda scuola dal 3, reazione dal 4, lascito al 10. Le regole sono in [meccaniche.md](meccaniche.md#mestieri-delle-unità), i contenuti nel [catalogo](CATALOGO.md#classi).
 - **Economia:**
   - si parte con 400 monete;
   - ogni partita ne dà 120 se si vince, 70 in caso di pareggio, 40 se si perde;
-  
-  Il bottino non arriva più a fine partita: si trova solo in battaglia, raggiungendo le unità sconfitte (sezione seguente).
-- **IA in PvE:** rispecchia classi, livelli, equipaggiamento e padronanze della squadra del giocatore.
+  - il bottino si trova solo in battaglia, raggiungendo le unità sconfitte (sezione seguente); a fine partita arrivano anche materiali per la bottega.
+- **IA in PvE:** una banda di avversari generati, con lo stesso numero di unità e gli stessi livelli della squadra del giocatore. L'equipaggiamento segue la rarità media di quello del giocatore; fino al livello medio 3 compaiono solo le classi di base.
+
+| Classe | Requisiti |
+|---|---|
+| Spadaruna | livello 5, 1 abilità di Avanguardia padroneggiata, 1 abilità di Arcanista padroneggiata |
+| Custode | livello 5, 1 abilità di Guaritore padroneggiata, 1 abilità di Avanguardia padroneggiata |
+| Lama d'ombra | livello 8, 2 abilità di Esploratore padroneggiate, 1 abilità di Spadaruna padroneggiata |
+| Dragone | livello 8, 2 abilità di Avanguardia padroneggiate, 1 abilità di Custode padroneggiata |
+| Bardo | livello 6, 2 abilità di Guaritore padroneggiate, 1 abilità di Esploratore padroneggiata |
+| Alchimista | livello 6, 1 abilità di Guaritore padroneggiata, 1 abilità di Arcanista padroneggiata |
+| Geomante | livello 8, 1 abilità di Custode padroneggiata, 2 abilità di Arcanista padroneggiate |
+| Invocatore | livello 10, 3 abilità di Arcanista padroneggiate, 1 abilità di Guaritore padroneggiata |
+| Asceta | livello 5, 1 abilità di Avanguardia padroneggiata, 1 abilità di Esploratore padroneggiata |
+| Negromante | livello 8, 2 abilità di Arcanista padroneggiate, 1 abilità di Guaritore padroneggiata |
+| Cronomante | livello 10, 2 abilità di Arcanista padroneggiate, 1 abilità di Bardo padroneggiata |
+| Danzalame | livello 8, 1 abilità di Esploratore padroneggiata, 1 abilità di Bardo padroneggiata |
+| Berserker | livello 6, 2 abilità di Avanguardia padroneggiate |
+| Artificiere | livello 7, 2 abilità di Esploratore padroneggiate, 1 abilità di Alchimista padroneggiata |
+| Tempestario | livello 7, 1 abilità di Arcanista padroneggiata, 1 abilità di Esploratore padroneggiata |
+| Oracolo | livello 9, 2 abilità di Guaritore padroneggiate, 1 abilità di Arcanista padroneggiata |
 
 ## Bottino e oggetti generati
 
@@ -165,116 +174,133 @@ Ogni unità del roster riporta anche:
 
 L'estrazione usa il generatore della battaglia: è deterministica e segreta fino a fine partita, come gli altri tiri. L'IA raccoglie il bottino a portata quando non ha bersagli migliori.
 
-**Oggetti generati** (`core/src/gear.rs`). Più di 200.000 combinazioni, senza contare le abilità insegnate:
+**Oggetti generati** (`core/src/gear.rs`). Gli elenchi completi sono nel [catalogo](CATALOGO.md#oggetti); gli epici diversi che un nemico può lasciare sono circa 325 miliardi.
 
-- **Rarità:** comune, non comune, raro, epico, leggendario. Le rarità alte hanno più affissi e statistiche migliori.
-- **Basi (37):** 16 armi (spade, spadoni, lance, asce, mazze, pugnali, sciabole, archi corti e lunghi, balestre, bacchette, verghe, bastoni, lame runiche, flagelli, tomi), 8 corazze, 6 copricapi e 7 accessori. Ogni base ha le sue classi.
+- **Rarità:** comune, non comune, raro, epico, leggendario, mitico. Le rarità alte hanno più affissi, più incavi e statistiche migliori.
+- **Basi (54):** 24 armi, 10 corazze, 9 copricapi e 11 accessori. Ogni base ha le sue classi.
 - **Materiali:** sei livelli di qualità secondo il livello di chi lascia l'oggetto (per i metalli: bronzo, ferro, acciaio, argento runico, oricalco, ferro stellare). Moltiplicano le statistiche principali da ×1 a ×4,5.
-- **Affissi (39):** aggettivi («affilata», «velenoso», «fiammeggiante»...) e complementi («del Lupo», «della Salamandra»...). Danno statistiche oppure effetti:
-  - al colpo, sui colpi fisici: veleno, lentezza, radici, silenzio o sonno;
-  - assorbimento di una parte dei danni inflitti;
-  - attacchi fisici di un elemento (fuoco, ghiaccio, fulmine, luce);
-  - resistenza a un elemento (danni dimezzati);
-  - immunità a uno status;
-  - rigenerazione a fine turno;
-  - +1 movimento o salto.
-- **Abilità insegnate:** i rari (30%) e gli epici (65%) possono insegnare un'abilità della scuola di una classe che può usarli.
-- **Leggendari (16):** oggetti unici con nome, storia ed effetti propri, per esempio «Lama dell'Alba» o «Eco di Varen».
+- **Fattura:** da grezza (85% delle statistiche di base) a magistrale (125%).
+- **Affissi (102):** aggettivi («affilata», «velenoso»...) e complementi («del Lupo», «della Salamandra»...), ciascuno con un grado da I a V (70%-130% del valore). Danno statistiche oppure effetti: status al colpo, assorbimento, elemento degli attacchi, resistenze, immunità, critici, rigenerazione, movimento, fortuna.
+- **Incavi e gemme:** 10 gemme in cinque purezze, con un effetto sulle armi e uno sulle protezioni. Alcune sequenze di gemme formano una **parola runica** (16) con un potere proprio.
+- **Completi (14):** premi con 2, 3 e 4 pezzi dello stesso completo.
+- **Maledizioni (10):** un vantaggio e un difetto; in bottega si sciolgono, o si cercano apposta corrompendo un oggetto.
+- **Tempra:** da +0 a +10, il 5% delle statistiche di base per punto.
+- **Abilità insegnate:** gli oggetti dal raro in su possono insegnare un'abilità della scuola di una classe che può usarli.
+- **Leggendari (41):** oggetti unici con nome, storia ed effetti propri, per esempio «Lama dell'Alba» o «Eco di Varen»; esistono anche in versione mitica.
 
-Un oggetto generato è descritto per intero dalla sua chiave, per esempio `g.spa.2.r.aff.lup.-.sweep` oppure `u.alba.3`. Inventario, equipaggiamento e replay lo salvano come una stringa qualsiasi. `GET /api/inventory` restituisce per ogni oggetto la scheda completa: nome, rarità, slot, classi, bonus, effetti descritti, abilità insegnata, icona e storia.
+Un oggetto generato è descritto per intero dalla sua chiave. Le chiavi nuove hanno la forma `h.<base>.<livello>.<rarità>.<affissi>.<abilità>.<fattura>.<tempra>.<incavi>.<gemme>.<completo>.<maledizione>.<seme>` (`v.<codice>.…` per gli unici, `j.<tipo>.<purezza>` per le gemme); quelle precedenti, come `g.spa.2.r.aff.lup.-.sweep` o `u.alba.3`, restano valide e si riscrivono uguali. Inventario, equipaggiamento, mercato e replay le salvano come stringhe. `GET /api/inventory` restituisce per ogni oggetto la scheda completa: nome, rarità, slot, classi, bonus, effetti descritti, abilità insegnata, icona e storia.
+
+**Materiali di fine partita:** 1 erba (2 se si vince); un'essenza elementale nel 60% delle vittorie e nel 25% degli altri casi (due unità dal livello 20); nelle vittorie, di rado, un catalizzatore. Abbattere un campione o una nemesi alza le probabilità e può dare un frammento leggendario o, molto di rado, mitico.
 
 **Equipaggiamento:** quattro slot (arma, armatura, copricapo, accessorio), al massimo un oggetto per slot.
 
 ## Consumabili e borsa di battaglia
 
-Ogni unità porta in battaglia una **borsa** con al massimo 2 consumabili, preparata dal roster. Usare un consumabile è l'azione del turno (al posto di un'abilità); quelli usati spariscono dalla borsa a fine partita, gli altri restano.
+Ogni unità porta in battaglia una **borsa** con al massimo 2 consumabili (4 per l'Alchimista), preparata dal roster. Usare un consumabile è l'azione del turno (al posto di un'abilità); quelli usati spariscono dalla borsa a fine partita, gli altri restano.
 
-| Tipo | Consumabili | Effetto |
-|---|---|---|
-| Pozioni e preparati | Pozione, Etere, Rimedio, Essenza vitale, Elisir | HP, MP, rimozione degli status negativi, rianimazione di un alleato sconfitto accanto (se la sua casella è libera), HP al massimo |
-| Da lancio | Bomba di brace, Fiala di gelo, Fiala tossica, Polvere del sonno | danni di fuoco ad area, ghiaccio e Lentezza, Veleno ad area, Sonno ad area (portata fino a 4) |
-| Pergamene (23) | Fiamma, Gelo, Folgore, Vampa, Luce, Giudizio, Catene, Torpore, Cura, Cura maggiore, Santuario, Egida, Germoglio, Purificazione, Slancio, Bufera, Temporale, Meteora, Silenzio arcano, Preghiera, Raggio sacro, Ritorno, Voto | lanciano l'incantesimo una volta, da qualsiasi classe, senza MP, con una MAG minima garantita dalla qualità |
+I 58 tipi sono nel [catalogo](CATALOGO.md#consumabili):
+
+- **pozioni e preparati:** HP, MP, status, rianimazione, volo, furia, iniziativa;
+- **da lancio:** bombe, fiale, polveri, otri e semi, che colpiscono un'area o lasciano un campo sulle caselle;
+- **pergamene:** lanciano un incantesimo una volta, da qualsiasi classe, senza MP, con una MAG minima garantita dalla qualità.
 
 - **Qualità:** I-VI, secondo il livello di chi lascia il consumabile. Aumenta i valori fissi (da ×1 a ×4,5) e la MAG minima delle pergamene (18 + 7 per livello di qualità).
 - **Regole:** valgono gli statuti (una pozione viola «Niente cure», una pergamena di Fiamma «Niente fuoco»). Il Silenzio blocca le pergamene ma non pozioni e bombe.
-- **Bottino:** circa un oggetto su tre è un consumabile, della rarità estratta.
-- **Negozio:** Pozione I, Etere I, Rimedio I, Bomba di brace I e Pergamena di Cura I.
+- **Bottino:** un oggetto lasciato a terra è un consumabile nel 26% dei casi, una gemma nel 10%, altrimenti equipaggiamento (la metà delle volte adatto a chi l'ha lasciato).
+- **Emporio:** Pozione I, Etere I, Rimedio I, Bomba di brace I e Pergamena di Cura I.
 - **IA:** usa i consumabili quando rendono più del loro costo stimato; rianima appena può.
 
 ## Mestieri: bottega, forgia e alchimia
 
-Otto materiali: rottami di metallo, legno lavorato, ritagli di stoffa, strisce di cuoio, schegge di gemma, fogli di pergamena, polvere arcana ed erbe officinali.
+Quattro mestieri con venti livelli, che crescono lavorando: **fabbro**, **incantatore**, **alchimista**, **gioielliere**. Per arrivare al livello L servono `15 × (L − 1) × L` punti esperienza.
 
-- **Da dove vengono:**
-  - **erbe:** a ogni partita, 1 più 1 se si vince;
-  - **altri materiali:** si ottengono smantellando gli oggetti dell'inventario. Si ricava il materiale della famiglia dell'oggetto, in quantità che cresce con la qualità, più polvere arcana se l'oggetto è raro o superiore.
-- **Forgia** (solo oggetti generati, non equipaggiati):
-  - **raffinare:** qualità del materiale +1 (per esempio da acciaio ad argento runico). Costa materiale della famiglia, un po' di polvere arcana e monete;
-  - **incantare:** rarità +1, fino a epico, con un affisso in più compatibile con l'oggetto. Costa polvere arcana, gemme e monete. I leggendari non si incantano.
-- **Alchimia:** 16 ricette (pozioni, etere, rimedio, essenza vitale, elisir, bombe, fiale e alcune pergamene, fra cui Ritorno e Meteora). Si possono produrre le qualità I-III, con costi doppi e tripli; le qualità IV-VI si trovano solo come bottino.
+**Materiali (22):** gli otto comuni (metallo, legno, stoffa, cuoio, schegge di gemma, pergamena, polvere arcana, erbe), otto essenze elementali, quattro catalizzatori (brace eterna, lacrima lunare, cuore di drago, polvere di stella) e i frammenti leggendario e mitico. Arrivano dalle battaglie, smantellando gli oggetti, dai mercanti e dal mercato.
+
+- **Banco:** quattordici lavorazioni su un oggetto generato non equipaggiato: raffina, incanta, tempra (anche con la brace), riforgia, affina, fora, incastona, estrai, lucida, purifica, corrompi, blasona, risveglia. Il banco mostra per ognuna costo, probabilità di riuscita, rischio e anteprima dell'oggetto. Gli oggetti dell'Emporio si possono solo smantellare.
+- **Tempra:** la riuscita passa dal 100% dei primi due colpi al 24% dell'ultimo, più 1 per livello del fabbro. Dal +5 un fallimento toglie un punto; la brace lo evita.
+- **Corruzione:** affissi più forti e una maledizione; il rischio di rovinare l'oggetto è 30 − livello dell'incantatore, mai sotto l'8%.
+- **Gemme:** tre uguali si fondono in una della purezza successiva. L'estrazione le salva con probabilità 55% + 3 per livello del gioielliere, altrimenti si rompono.
+- **Trasmutazione:** tre oggetti della stessa rarità ne danno uno della rarità superiore.
+- **Forgia:** un progetto per qualsiasi base; rarità non comune fino al livello 3 del fabbro, rara dal 4, epica dal 10. Un'essenza orienta gli affissi verso il suo elemento.
+- **Alchimia:** 34 ricette. Qualità fino alla III per tutti, IV dal livello 6, V dal 12, VI dal 18; probabilità di una dose in più 5% + 2 per livello.
 
 | Metodo e rotta | Descrizione |
 |---|---|
-| `GET /api/craft` 🔒 | monete, materiali posseduti e ricette con prodotto e costo per qualità |
-| `POST /api/craft/salvage` 🔒 `{item}` | smantella un oggetto dell'inventario |
-| `POST /api/craft/refine` 🔒 `{item}` | raffina (qualità +1) |
-| `POST /api/craft/enchant` 🔒 `{item}` | incanta (rarità +1) |
-| `POST /api/craft/brew` 🔒 `{recipe, tier}` | crea un consumabile (`tier` 0-2) |
+| `GET /api/craft` 🔒 | monete, livelli dei mestieri, materiali posseduti, ricette con costi per qualità, progetti |
+| `GET /api/craft/bench?item=` 🔒 | tutto quello che si può fare a un oggetto, con costi, rischi e anteprime |
+| `POST /api/craft/work` 🔒 `{item, op, arg?}` | esegue una lavorazione; `arg` è l'affisso, la gemma o il completo scelto |
+| `POST /api/craft/salvage` 🔒 `{item}` o `{items:[...]}` | smantella fino a 200 oggetti insieme |
+| `POST /api/craft/fuse` 🔒 `{gem}` | fonde tre gemme uguali |
+| `POST /api/craft/transmute` 🔒 `{items:[a, b, c]}` | trasmuta tre oggetti |
+| `POST /api/craft/forge` 🔒 `{base, tier, rarity, essence?, quote?}` | forgia da progetto; con `quote` dà solo il costo |
+| `POST /api/craft/brew` 🔒 `{recipe, tier, qty}` | prepara consumabili (`tier` 0 = qualità I) |
 
-## Abilità per scuola
+## Mercato fra giocatori
 
-Ogni classe ha Colpo, un'abilità innata e una scuola di abilità da imparare con l'equipaggiamento (punti risonanza fino alla padronanza). Quelle in corsivo sono la seconda serie, aggiunta con il bottino generato.
+- **Annunci:** prezzo fisso o asta, per 6, 24, 48 o 72 ore; al massimo 20 per giocatore. L'oggetto esce subito dall'inventario e torna per posta se non si vende. Si possono vendere oggetti, gemme, consumabili e materiali, anche in più pezzi (a prezzo fisso).
+- **Aste:** il rilancio minimo è il 5%; le monete offerte si versano subito e tornano per posta a chi viene superato. Un'offerta negli ultimi due minuti allunga l'asta. Si può indicare un prezzo di acquisto immediato.
+- **Richieste d'acquisto:** «cerco una spada rara di argento runico, pago 900»: chi ha un oggetto adatto lo consegna e incassa. Al massimo 10 per giocatore, con le monete versate in anticipo.
+- **Prezzi:** `price` riporta valore di riferimento, media e forchetta delle vendite simili degli ultimi 30 giorni, prezzo più basso in vetrina e prezzo consigliato.
+- **Commissione:** 5% a carico di chi vende.
+- **Posta:** ricavi, rimborsi, oggetti comprati e invenduti; si ritirano uno per uno o tutti insieme.
 
-| Classe | Innata | Scuola |
-|---|---|---|
-| Avanguardia | Fendente | Ampio fendente, Carica, Slancio, *Colpo alle gambe* (Radici), *Baluardo* (Egida attorno a sé), *Squarcio* |
-| Esploratore | Tiro | Tiro mirato, Raffica, Dardo velenoso, *Freccia perforante* (portata 7), *Freccia del silenzio*, *Trappola di rovi* (Radici ad area) |
-| Arcanista | Fiamma | Gelo, Folgore, Vampa, Torpore, *Bufera* (ghiaccio, area 2), *Temporale*, *Silenzio arcano*, *Meteora* |
-| Guaritore | Cura | Luce, Cura maggiore, Egida, Germoglio, Purificazione, *Preghiera* (cura ad area 2), *Raggio sacro*, *Ritorno* (rianima un alleato con il 25% degli HP) |
-| Spadaruna | Lama runica | Lama vorace, Taglio gelido, *Lama di fiamma*, *Lama tonante* (Radici), *Sigillo runico* (Silenzio) |
-| Custode | Ammonimento | Santuario, Giudizio, Catene, *Muro di scudi* (Egida, area 2), *Martello di luce*, *Voto* (Rigenerazione) |
-| Lama d'ombra | Pugnalata (Veleno) | Lama soporifera, Zanna velenosa, Danza delle lame (area), Velo d'ombra (Rapidità) |
-| Dragone | Salto (portata 2-3, ignora 9 livelli di dislivello) | Picchiata, Lancia del drago (fuoco), Ruggito (Lentezza attorno a sé) |
-| Bardo | Ballata (Rigenerazione, area 2) | Canto di guerra (Rapidità, area 2), Ninna nanna (Sonno), Nenia (Lentezza), Inno (cura ad area) |
-| Alchimista | Lancio | Miscela esplosiva (fuoco ad area), Vapori tossici, Panacea, Tonico |
-| Geomante | Frana (Radici) | Sabbie mobili, Terremoto (area 2), Pelle di pietra (Egida), Linfa (Rigenerazione) |
-| Invocatore | Scintilla | Spirito del fuoco, Spirito del gelo, Spirito del tuono, Spirito dell'alba (cura ad area) |
+| Metodo e rotta | Descrizione |
+|---|---|
+| `GET /api/market?q=&slot=&rarity=&class=&sort=&auctions=&page=` 🔒 | vetrina con filtri; `sort`: `price`, `price_desc`, `ending`, `new` |
+| `POST /api/market` 🔒 `{good, qty, price, auction, buyout?, hours}` | mette in vendita |
+| `GET /api/market/mine` 🔒 | i propri annunci, offerte e richieste |
+| `GET /api/market/price?…` 🔒 | valutazione di un bene |
+| `POST /api/market/{id}/buy`, `/bid`, `/cancel` 🔒 | compra, rilancia, ritira (un'asta con offerte non si ritira) |
+| `GET` e `POST /api/market/orders` 🔒 `{want, qty, price, hours}` | richieste d'acquisto |
+| `POST /api/market/orders/{id}/fill`, `/cancel` 🔒 | consegna o annulla |
+| `GET /api/mail`, `POST /api/mail/claim` 🔒 `{ids}` | posta; `ids` vuoto ritira tutto |
 
-**Bilanciamento delle classi:** `cargo run --release -p tactica-core --example classes 800` gioca battaglie fra squadre casuali di tutte le classi (livello 12, scuole padroneggiate) e misura per ogni classe la percentuale di vittorie delle squadre che la schierano. Oggi tutte stanno fra il 37% (Custode) e il 53% (Bardo), con circa il 9% di pareggi.
+## Mercanti
 
-Gli oggetti rari ed epici possono insegnare qualsiasi abilità della scuola di una classe che li può usare. Con l'esempio `balance` e `TACTICA_MASTER=2` (tutte le abilità padroneggiate) le squadre speculari restano in equilibrio, 284 vittorie a 276; con `TACTICA_MASTER=1` la squadra che padroneggia la scuola vince circa il 63% delle volte.
+Otto mercanti guidati dall'IA (`server/src/merchants.rs`), ognuno con mestiere, luogo, carattere, battute, gusti, borsa giornaliera e pazienza:
+
+| Mercante | Commercia |
+|---|---|
+| Brisca Nerofumo, maestra d'armi | armi |
+| Odilone Tresca, armaiolo | corazze e copricapi |
+| Vesna delle Ampolle, alchimista | pozioni, fiale, erbe |
+| Ottavio Cartafina, copista | pergamene |
+| Madama Opale, gioielliera | gemme e gioielli |
+| Zaffo Malacorda, ricettatore | merce di dubbia provenienza, anche maledetta |
+| Ser Anselmo Quercianera, antiquario | pezzi rari e leggendari |
+| Mirrun Passolungo, guida della carovana | un po' di tutto; passa un giorno ogni tre |
+
+- **Scorte:** cambiano ogni giorno e per ogni giocatore, secondo il livello della sua squadra e la fiducia.
+- **Trattativa:** ogni articolo ha un prezzo segreto sotto il quale il mercante non scende. A una proposta risponde accettando, avvicinandosi un po' o offendendosi; ogni tentativo consuma pazienza, un'offerta ridicola il doppio. Il prezzo concordato resta valido per la giornata.
+- **Fiducia:** cinque livelli oltre il primo (20, 60, 140, 280 e 500 punti), che si guadagnano commerciando e con le commesse. Più fiducia vuol dire prezzi migliori e merce più rara.
+- **Commessa del giorno:** un oggetto da procurare, pagato più del suo valore, con 25 punti di fiducia.
+- **Nessun guadagno facile:** trattando al massimo si compra all'88% del valore e si vende all'80%, quindi comprare e rivendere allo stesso banco è sempre in perdita.
+- **Nel mercato dei giocatori:** ogni 10 minuti valutano gli annunci esposti da almeno 10 minuti (i giocatori hanno la precedenza), comprano se il prezzo conviene, rilanciano alle aste, esaudiscono le richieste generose ed espongono merce propria. Non spendono più della loro borsa giornaliera.
+
+| Metodo e rotta | Descrizione |
+|---|---|
+| `GET /api/merchants` 🔒 | elenco con presenza, fiducia e commessa |
+| `GET /api/merchants/{key}` 🔒 | il banco di oggi: scorte, prezzi, pazienza, borsa, che cosa compra |
+| `POST /api/merchants/{key}/buy` 🔒 `{index, qty}` | compra |
+| `POST /api/merchants/{key}/sell` 🔒 `{good, qty}` | vende |
+| `POST /api/merchants/{key}/haggle` 🔒 `{index` o `good, offer}` | tratta; `outcome`: `deal`, `counter`, `insult`, `fed_up` |
+| `POST /api/merchants/{key}/contract` 🔒 `{good}` | consegna la commessa |
+
+## Nemesi
+
+- **Nascita:** dopo una sconfitta contro l'IA, l'avversario con più KO può diventare una nemesi (60%); al massimo 5 attive per giocatore. Conserva nome, classe, popolo, talenti, carattere e storia.
+- **Ritorno:** nelle battaglie contro l'IA una nemesi si presenta nel 35% dei casi, al posto di un nemico. Tiene il passo della squadra e a ogni vittoria sale di livello e porta un equipaggiamento migliore.
+- **Esiti:** batterla vale una taglia di `100 + 15 × livello + 60 × vittorie` monete; se la battaglia è vinta ma lei resta in piedi, scappa e tornerà.
+- **Nel protocollo:** `matched.nemesis` annuncia chi è in campo e il suo saluto; `ended.news` racconta com'è andata.
 
 ## Status alterati
 
-Le durate si contano nei turni dell'unità colpita: diminuiscono alla fine di ogni suo turno, anche se lo salta dormendo.
+I 23 status, con effetto e annullamenti reciproci, sono nel [catalogo](CATALOGO.md#status).
 
-| Status | Effetto |
-|---|---|
-| Veleno | perde l'8% degli HP massimi a fine turno |
-| Sonno | salta i turni; i colpi fisici contro di lui vanno sempre a segno; si sveglia se subisce danni |
-| Silenzio | niente magie, cure né incantesimi di supporto |
-| Lentezza | accumula iniziativa a metà velocità |
-| Radici | non può muoversi |
-| Rapidità | accumula iniziativa 1,5 volte più in fretta; annulla Lentezza e viceversa |
-| Egida | danni fisici subiti ridotti di un terzo |
-| Rigenerazione | recupera l'8% degli HP massimi a fine turno |
-
-- **A chi si applicano:** gli status negativi colpiscono solo i nemici, quelli positivi solo gli alleati. Gli attacchi applicano il loro status solo se vanno a segno, con la probabilità indicata.
-- **Abilità che infliggono status:**
-  - Gelo (Lentezza 30%);
-  - Folgore (Radici 25%);
-  - Taglio gelido (Lentezza 35%);
-  - Ammonimento (Silenzio 40%).
-- **Nuove abilità:** tipo "supporto" se non fanno danni né curano.
-  - Dardo velenoso (Esploratore);
-  - Torpore (Arcanista, Sonno ad area);
-  - Egida, Germoglio e Purificazione (Guaritore; Purificazione rimuove gli status negativi);
-  - Slancio (Avanguardia, Rapidità attorno a sé);
-  - Catene (Custode, Radici).
-- **Nuovi oggetti che le insegnano:** Arco del serpente, Verga della quiete, Pendaglio dell'egida, Bastone del germoglio, Veste candida, Corno da battaglia e Flagello. Pendaglio e Corno sono accessori che chiunque può indossare, ma insegnano solo alla classe della scuola.
-- **Nuovo statuto:** "Niente alterazioni" (vietato infliggere status negativi).
-- **IA:** valuta gli status in base al bersaglio (ad esempio il Silenzio vale soprattutto contro chi lancia incantesimi) ed evita di riapplicare quelli già presenti.
-- **Bilanciamento:** con l'equipaggiamento da status contro quello da danno, su 2000 battaglie il risultato è 991 vittorie a 969.
+- **Durata:** si conta nei turni dell'unità colpita e diminuisce alla fine di ogni suo turno, anche se lo salta dormendo.
+- **A chi si applicano:** quelli negativi solo ai nemici, quelli positivi solo agli alleati. Gli attacchi applicano il loro status solo se vanno a segno, con la probabilità indicata.
+- **Purificazione e Rimedio** tolgono quelli negativi.
+- **IA:** valuta gli status in base al bersaglio (il Silenzio vale soprattutto contro chi lancia incantesimi, il Bagnato se un compagno ha il fulmine) ed evita di riapplicare quelli già presenti.
 
 ## Clan e stagioni
 
@@ -298,12 +324,15 @@ Le durate si contano nei turni dell'unità colpita: diminuiscono alla fine di og
 - **Stanze:** da 2 a 6 membri dello stesso clan aprono o raggiungono una stanza di missione e il capostanza la avvia. Il minimo di giocatori si configura con `TACTICA_COOP_MIN_PLAYERS`.
 - **Squadra:** la squadra alleata ha 6 posti, divisi fra i giocatori (2 giocatori: 3 unità ciascuno; 3: 2 ciascuno; da 4 a 6: 1 ciascuno). Ognuno comanda solo le proprie unità: il server accetta un'azione solo da chi controlla l'unità di turno.
 - **Generazione da seed:**
-  - **Nemici:** tanti quanti gli alleati (almeno 3), più 1 per ogni livello di difficoltà oltre il primo. Il loro livello è la media degli alleati più 2 per ogni livello di difficoltà oltre il primo.
-  - **Classi:** con difficoltà Ardua e Leggendaria compaiono anche le classi avanzate.
-  - **Statuti:** 1 a difficoltà Normale, 2 dalla Ardua in su.
+  - **Nemici:** tanti quanti gli alleati (almeno 3), uno in più all'ultima difficoltà. Il loro livello è la media degli alleati più 0, 1, 2, 3 e 3 secondo la difficoltà, con equipaggiamento via via migliore.
+  - **Classi:** le avanzate compaiono dalla difficoltà Ardua, o dal livello medio 5.
+  - **Statuti:** 1 a difficoltà Normale, 2 dalla Ardua in su. Il presagio si estrae a sorte.
+- **Difficoltà:** Normale, Ardua, Leggendaria, Mitica, Abissale.
 - **Tipi di missione:**
-  - **Assedio:** si vince sconfiggendo tutti i nemici.
-  - **Caccia:** un campione nominato di 3 livelli più alto; abbatterlo basta per vincere.
+  - **Assedio** (30%): una banda mista da sconfiggere;
+  - **Caccia** (30%): un campione con nome, più esperto e meglio armato, e la sua scorta. Abbatterlo basta;
+  - **Confraternita** e **Clan** (10% ciascuna): nemici tutti della stessa classe, o tutti dello stesso popolo;
+  - **Duellanti** e **Orda** (10% ciascuna, dal livello medio 4): pochi ma eccezionali, oppure tanti ma deboli.
 - **Abbandono:** se un giocatore se ne va, le sue unità passano all'IA; se perde la connessione può rientrare (vedi «Rientro in partita»). La squadra si arrende solo quando non resta nessun umano.
 - **Ricompense:**
   - esperienza e punti risonanza per le proprie unità;
@@ -389,26 +418,26 @@ Connessione a `GET /ws?token=<token>`. Tutti i messaggi sono JSON con il campo `
 - `matched {mode, team, opponent, snapshot}`
 - `update {events, snapshot}`: arriva dopo ogni azione, anche dell'IA o dell'avversario
 - `error {message}`
-- `ended {match_id, winner, result, elo_before, elo_after, season_before, season_after, clan_points, coins, loot, rewards}`: `loot` è l'elenco delle schede degli oggetti raccolti dalle proprie unità; ogni ricompensa contiene esperienza, livelli e i punti risonanza (`rp`) guadagnati, con `mastered_now` quando un'abilità viene padroneggiata
+- `ended {match_id, winner, result, elo_before, elo_after, season_before, season_after, clan_points, coins, loot, rewards, materials, news}`: `loot` è l'elenco delle schede degli oggetti raccolti dalle proprie unità; ogni ricompensa contiene esperienza, livelli e i punti risonanza (`rp`) guadagnati, con `mastered_now` quando un'abilità viene padroneggiata, e i punti di maestria (`job`); `materials` sono i materiali raccolti, `news` i fatti da raccontare (nemesi)
 
-Lo `snapshot` è lo stato pubblico completo: mappa, unità, statuti, turno, unità attiva, `moved` e `acted`. Il client può ricostruire una `Battle::from_snapshot` per calcolare caselle raggiungibili, anteprime del danno e suggerimenti dell'IA. Non può risolvere le azioni, perché non conosce il seed.
+Lo `snapshot` è lo stato pubblico completo: mappa, campi sulle caselle, unità, statuti, presagio, turno, unità attiva, `moved` e `acted`. Il client può ricostruire una `Battle::from_snapshot` per calcolare caselle raggiungibili, anteprime del danno e suggerimenti dell'IA. Non può risolvere le azioni, perché non conosce il seed.
 
 **Regole di gestione:**
 
 - **Turni:** si accettano solo le azioni della squadra di turno; l'unica eccezione è la resa (`leave`), accettata in ogni momento.
 - **Tempo scaduto o assenza prolungata:** l'IA del server gioca al posto del giocatore, quindi la partita arriva sempre alla fine (chi rientra riprende i comandi: vedi «Rientro in partita»).
 - **Fine partita:**
-  - **PvE:** l'avversario IA ha le stesse classi e gli stessi livelli della squadra del giocatore;
+  - **PvE:** la banda dell'IA ha lo stesso numero di unità e gli stessi livelli della squadra del giocatore;
   - **PvP:** l'ELO si aggiorna con K=32, a somma zero;
   - **esperienza:** a ogni unità del roster va quella guadagnata in battaglia, più 30 se vince o 10 negli altri casi.
 
 ## Traguardi
 
-Oltre 200 traguardi in 15 categorie: battaglia, classi, popoli, crescita, abilità e status, bottino, economia, bottega, campagna, classificata e stagioni, clan (guerre e tornei), statuti, ambienti e viaggi, fedeltà e segreti. Il catalogo è in `server/src/achievements.rs`.
+465 traguardi in 21 categorie: battaglia, classi, popoli, crescita, abilità e status, bottino, economia, bottega, campagna, classificata e stagioni, clan (guerre e tornei), statuti, ambienti e viaggi, fedeltà, segreti, maestria, reazioni e combinazioni, presagi, collezioni, mercato e mercanti, nemesi. Il catalogo è in `server/src/achievements.rs` e `server/src/feats.rs`.
 
 - **Gradi e premi:** bronzo 25 monete, argento 75, oro 200, platino 500 più il titolo con il nome del traguardo.
 - **Segreti:** nome e descrizione restano «???» finché non si sbloccano.
-- **Come funzionano:** ogni traguardo è una soglia su un contatore dell'account (tabella `counters`). I contatori si aggiornano a fine partita, al negozio, alla bottega, alle reclute, nei clan, a fine torneo e a fine stagione; alcuni (monete, oggetti, livelli, padronanze, classi raggiunte, popoli, clan, campagna, ELO) si ricalcolano dal database a ogni controllo. I fatti di una partita (colpo più forte, status inflitti, rianimazioni, bottino per rarità, KO con una sola azione, danni della lava...) si ricavano rigiocando le azioni salvate.
+- **Come funzionano:** ogni traguardo è una soglia su un contatore dell'account (tabella `counters`). I contatori si aggiornano a fine partita, all'Emporio, alla bottega, al mercato, dai mercanti, alle reclute, nei clan, a fine torneo e a fine stagione; alcuni (monete, oggetti, livelli, padronanze, classi raggiunte, popoli, clan, campagna, ELO) si ricalcolano dal database a ogni controllo. I fatti di una partita (colpo più forte, status inflitti, rianimazioni, bottino per rarità, KO con una sola azione, danni della lava...) si ricavano rigiocando le azioni salvate.
 - **Rarità:** per ogni traguardo la percentuale di giocatori che l'hanno sbloccato.
 
 | Rotta | Descrizione |
@@ -503,4 +532,3 @@ Note sul deploy:
 ## Limiti attuali, prossimi passi
 
 - **Livelli in PvP:** il PvP usa i livelli reali del roster; si valuta una modalità classificata con livelli normalizzati.
-- **Contenuti mancanti:** seconda scuola equipaggiabile.

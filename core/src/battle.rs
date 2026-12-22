@@ -9,9 +9,15 @@ use std::collections::VecDeque;
 use std::fmt;
 
 use crate::ability::{AbilityId, Element, Kind};
+use crate::class::Class;
+use crate::combo::Combo;
 use crate::consumable::Cast;
+use crate::field::{Field, FieldKind};
 use crate::gear::{self, ItemRef, Rarity};
+use crate::job::Reflex;
 use crate::map::{Dir, Map, MapParams, Pos, Terrain};
+use crate::omen::Omen;
+use crate::people::People;
 use crate::rng::Rng;
 use crate::status::{Status, StatusEffect};
 use crate::statute::{EXPEL_AT, SUSPEND_TURNS, Statute, StatuteCtx};
@@ -41,6 +47,9 @@ pub struct BattleSetup {
     /// Bottino lasciato dalle unità sconfitte (predefinito: nessuno).
     #[cfg_attr(feature = "serde", serde(default))]
     pub loot: LootRules,
+    /// Presagio: condizione che vale per tutta la battaglia.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub omen: Option<Omen>,
 }
 
 /// Regole del bottino, per squadra dell'unità sconfitta.
@@ -122,6 +131,11 @@ pub enum Event {
         by: UnitId,
         amount: i32,
         hp: i32,
+        #[cfg_attr(feature = "serde", serde(default))]
+        crit: bool,
+        /// Reazione elementale che ha accompagnato il colpo.
+        #[cfg_attr(feature = "serde", serde(default))]
+        combo: Option<Combo>,
     },
     Healed {
         unit: UnitId,
@@ -214,6 +228,48 @@ pub enum Event {
     Asleep {
         unit: UnitId,
     },
+    /// Reazione scattata (contrattacco, scudo di mana...).
+    Reacted {
+        unit: UnitId,
+        reflex: Reflex,
+    },
+    /// Spinta o trascinamento. `fall`: danni da caduta o urto.
+    Pushed {
+        unit: UnitId,
+        from: Pos,
+        to: Pos,
+        fall: i32,
+        hp: i32,
+    },
+    /// Iniziativa guadagnata o persa.
+    CtShifted {
+        unit: UnitId,
+        amount: i32,
+    },
+    MpBurned {
+        unit: UnitId,
+        by: UnitId,
+        amount: i32,
+    },
+    /// Sopravvive a un colpo mortale con 1 HP.
+    Endured {
+        unit: UnitId,
+    },
+    /// Un campo compare su una casella.
+    FieldSet {
+        pos: Pos,
+        kind: FieldKind,
+    },
+    FieldGone {
+        pos: Pos,
+        kind: FieldKind,
+    },
+    FieldDamage {
+        unit: UnitId,
+        kind: FieldKind,
+        amount: i32,
+        hp: i32,
+    },
     BattleEnded {
         winner: Option<u8>,
     },
@@ -230,6 +286,8 @@ pub enum ActionError {
     OutOfRange,
     Silenced,
     NoItem,
+    /// Il bersaglio è nell'ombra: va colpito da vicino o con un'area.
+    Hidden,
 }
 
 impl fmt::Display for ActionError {
@@ -243,6 +301,7 @@ impl fmt::Display for ActionError {
             ActionError::NotEnoughMp => "MP insufficienti",
             ActionError::OutOfRange => "bersaglio fuori portata",
             ActionError::NoItem => "nessun consumabile in quella posizione della borsa",
+            ActionError::Hidden => "il bersaglio è nell'ombra: avvicinati o usa un'abilità ad area",
             ActionError::Silenced => "l'unità è ridotta al silenzio",
         };
         f.write_str(s)
@@ -262,7 +321,20 @@ pub struct Outcome {
     pub status: Option<StatusEffect>,
     /// Rimuove gli status negativi del bersaglio.
     pub cleanse: bool,
+    /// Probabilità di colpo critico.
+    pub crit_pct: i32,
+    /// Colpi dell'abilità.
+    pub hits: i32,
+    pub combo: Option<Combo>,
+    /// Alleato dalla parte opposta del bersaglio.
+    pub pincer: bool,
 }
+
+/// Danni in più per la tenaglia (un alleato dalla parte opposta).
+pub const PINCER_PCT: i32 = 15;
+/// Critico di base dei colpi fisici e danno del critico.
+pub const BASE_CRIT: i32 = 5;
+pub const CRIT_PCT: i32 = 150;
 
 #[derive(Clone, Debug)]
 pub struct Battle {
@@ -287,6 +359,9 @@ pub struct Battle {
     loot_rolled: Vec<UnitId>,
     /// Consumabili usati, con chi li ha usati (il server li toglie dalla borsa).
     pub consumed: Vec<(UnitId, ItemRef)>,
+    /// Campi sulle caselle.
+    pub fields: Vec<Field>,
+    pub omen: Option<Omen>,
 }
 
 /// Stato pubblico della battaglia, senza il generatore casuale: è ciò che il
@@ -312,6 +387,10 @@ pub struct Snapshot {
     pub loot: Vec<LootDrop>,
     #[cfg_attr(feature = "serde", serde(default))]
     pub picked: Vec<(UnitId, ItemRef)>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub fields: Vec<Field>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub omen: Option<Omen>,
 }
 
 impl Battle {
@@ -330,12 +409,17 @@ impl Battle {
             objective: self.objective,
             loot: self.loot.clone(),
             picked: self.picked.clone(),
+            fields: self.fields.clone(),
+            omen: self.omen,
         }
     }
 
     /// Battaglia "di sola consultazione" da uno snapshot: generatore casuale
     /// fittizio, quindi da usare per anteprime e IA lato client, non per giocare.
-    pub fn from_snapshot(s: Snapshot) -> Battle {
+    pub fn from_snapshot(mut s: Snapshot) -> Battle {
+        for u in &mut s.units {
+            u.refresh_perks();
+        }
         let loot_rolled = s
             .units
             .iter()
@@ -360,6 +444,8 @@ impl Battle {
             loot: s.loot,
             picked: s.picked,
             consumed: Vec::new(),
+            fields: s.fields,
+            omen: s.omen,
         }
     }
 
@@ -393,7 +479,10 @@ impl Battle {
                 let facing = if team == 0 { Dir::E } else { Dir::W };
                 let mut u = Unit::new(i as UnitId, s, pos, facing);
                 // Iniziativa casuale: nessuna squadra parte sempre per prima.
-                u.ct = init_rng.range(0, 30);
+                u.ct = init_rng.range(0, 30) + u.perks.initiative;
+                for (s, turns) in u.perks.opening.clone() {
+                    u.add_status(s, turns);
+                }
                 u
             })
             .collect();
@@ -416,13 +505,83 @@ impl Battle {
             picked: Vec::new(),
             loot_rolled: Vec::new(),
             consumed: Vec::new(),
+            fields: Vec::new(),
+            omen: setup.omen,
         };
         let mut ev = Vec::new();
+        b.omen_start();
         b.check_victory(&mut ev);
         if b.winner.is_none() {
             b.advance(&mut ev);
         }
         (b, ev)
+    }
+
+    fn is_omen(&self, o: Omen) -> bool {
+        self.omen == Some(o)
+    }
+
+    /// Prepara il campo e le unità secondo il presagio.
+    fn omen_start(&mut self) {
+        let Some(omen) = self.omen else { return };
+        let (kind, pct, rounds) = match omen {
+            Omen::Fog => (FieldKind::Mist, 28, 7),
+            Omen::Sanctity => (FieldKind::Holy, 6, 40),
+            Omen::Overgrowth => (FieldKind::Thorns, 10, 40),
+            Omen::DeepFrost => (FieldKind::Ice, 100, 40),
+            Omen::HotBlood | Omen::Static => {
+                let (status, turns) = if omen == Omen::Static {
+                    (Status::Haste, 2)
+                } else {
+                    (Status::Fury, 3)
+                };
+                for u in &mut self.units {
+                    u.add_status(status, turns);
+                }
+                return;
+            }
+            _ => return,
+        };
+        let spots: Vec<Pos> = self.map.positions().collect();
+        let mut quiet = Vec::new();
+        for p in spots {
+            if self.unit_at(p).is_some() {
+                continue;
+            }
+            let water = self.map.tile(p).unwrap().terrain == Terrain::Water;
+            if (omen == Omen::DeepFrost && !water) || !self.rng.percent(pct) {
+                continue;
+            }
+            self.set_field(p, kind, rounds, &mut quiet);
+        }
+    }
+
+    /// Cosa fa il presagio all'inizio di ogni giro.
+    fn omen_round(&mut self, ev: &mut Vec<Event>) {
+        let alive = self.units.iter().filter(|u| u.is_active()).count().max(1) as u32;
+        if !self.turn.is_multiple_of(alive) {
+            return;
+        }
+        match self.omen {
+            Some(Omen::Wildfire) => {
+                let n = (self.map.width * self.map.height) as u32;
+                let k = self.rng.below(n) as i32;
+                let p = Pos::new(k % self.map.width, k / self.map.width);
+                self.set_field(p, FieldKind::Fire, 2, ev);
+            }
+            Some(Omen::Rain) => {
+                let i = self.rng.below(self.units.len() as u32) as usize;
+                if self.units[i].is_active() && !self.units[i].has(Status::Wet) {
+                    let e = StatusEffect {
+                        status: Status::Wet,
+                        chance: 100,
+                        duration: 3,
+                    };
+                    self.try_status(None, i, e, ev);
+                }
+            }
+            _ => {}
+        }
     }
 
     pub fn turn(&self) -> u32 {
@@ -519,7 +678,7 @@ impl Battle {
                 if self.unit_at(nb).is_some() {
                     continue;
                 }
-                let c = cost + u.terrain_cost(t.terrain);
+                let c = cost + self.step_cost(u, nb, t.terrain);
                 if c <= mov && c < best[at(nb)] {
                     best[at(nb)] = c;
                     parent[at(nb)] = Some(p);
@@ -528,6 +687,33 @@ impl Battle {
             }
         }
         (best, parent)
+    }
+
+    /// Costo per entrare in una casella, campi compresi.
+    pub(crate) fn step_cost(&self, u: &Unit, p: Pos, t: Terrain) -> i32 {
+        if u.has(Status::Flight) {
+            return 1;
+        }
+        match self.field_at(p) {
+            Some(FieldKind::Ice) => 1,
+            Some(FieldKind::Thorns) => u.terrain_cost(t) + 1,
+            _ => u.terrain_cost(t),
+        }
+    }
+
+    pub fn field_at(&self, p: Pos) -> Option<FieldKind> {
+        self.fields.iter().find(|f| f.pos == p).map(|f| f.kind)
+    }
+
+    /// Portata di un'abilità per questa unità (minima, massima).
+    pub fn range_of(&self, idx: usize, ability: AbilityId) -> (i32, i32) {
+        let ab = ability.def();
+        let extra = if ab.range_max >= 3 {
+            self.units[idx].perks.reach
+        } else {
+            0
+        };
+        (ab.range_min, ab.range_max + extra)
     }
 
     /// L'unità, trovandosi in `from`, può usare `ability` sulla casella `target`?
@@ -561,6 +747,20 @@ impl Battle {
                 return Err(ActionError::NotEnoughMp);
             }
         }
+        self.check_range(idx, from, cast, target, item)
+    }
+
+    /// Solo portata, silenzio e ombra: per chi ha già verificato abilità e MP.
+    pub fn check_range(
+        &self,
+        idx: usize,
+        from: Pos,
+        cast: Cast,
+        target: Pos,
+        item: bool,
+    ) -> Result<(), ActionError> {
+        let u = &self.units[idx];
+        let ab = cast.ability.def();
         if cast.silenceable
             && u.has(Status::Silence)
             && matches!(ab.kind, Kind::Magic | Kind::Heal | Kind::Support)
@@ -570,19 +770,48 @@ impl Battle {
         let (Some(tt), Some(ft)) = (self.map.tile(target), self.map.tile(from)) else {
             return Err(ActionError::OutOfRange);
         };
+        let (min, max) = if item {
+            (ab.range_min, ab.range_max)
+        } else {
+            self.range_of(idx, cast.ability)
+        };
         let d = from.dist(target);
-        if d < ab.range_min || d > ab.range_max || (tt.height - ft.height).abs() > ab.vertical {
+        if d < min || d > max || (tt.height - ft.height).abs() > ab.vertical {
             return Err(ActionError::OutOfRange);
+        }
+        if ab.aoe == 0
+            && d > 1
+            && self
+                .unit_at(target)
+                .is_some_and(|t| self.units[t].team != u.team && self.units[t].has(Status::Shadow))
+        {
+            return Err(ActionError::Hidden);
         }
         Ok(())
     }
 
     /// Statuti che verrebbero violati.
     pub fn violations(&self, from: Pos, ability: AbilityId, target: Pos) -> Vec<Statute> {
+        self.violations_cast(from, ability, target, false)
+    }
+
+    /// Come `violations`; `item`: l'azione è un consumabile.
+    pub fn violations_cast(
+        &self,
+        from: Pos,
+        ability: AbilityId,
+        target: Pos,
+        item: bool,
+    ) -> Vec<Statute> {
+        let from_behind = self
+            .unit_at(target)
+            .is_some_and(|t| facing_bonus(self.units[t].facing, target, from) == 30);
         let ctx = StatuteCtx {
             user_height: self.map.tile(from).map_or(0, |t| t.height),
             target_height: self.map.tile(target).map_or(0, |t| t.height),
             previous_ability: self.last_ability,
+            from_behind,
+            item,
         };
         let ab = ability.def();
         self.statutes
@@ -596,12 +825,125 @@ impl Battle {
     pub fn healing_pct(&self) -> i32 {
         let n = self.units.len().max(1) as i32;
         let over = (self.turn as i32 - FATIGUE_ROUNDS * n).max(0);
-        (100 - over * FATIGUE_STEP / n).max(FATIGUE_MIN)
+        let omen = if self.is_omen(Omen::Sanctity) { 20 } else { 0 };
+        (100 - over * FATIGUE_STEP / n).max(FATIGUE_MIN) + omen
     }
 
     /// Effetti previsti (deterministici, senza variazione) dell'abilità.
     pub fn outcomes(&self, idx: usize, from: Pos, ability: AbilityId, target: Pos) -> Vec<Outcome> {
         self.outcomes_cast(idx, from, ability.into(), target)
+    }
+
+    /// Alleato in piedi dalla parte opposta di `tpos` rispetto a `from`.
+    fn pincer(&self, idx: usize, from: Pos, ti: usize, tpos: Pos) -> bool {
+        if from.dist(tpos) != 1 {
+            return false;
+        }
+        let opposite = Pos::new(2 * tpos.x - from.x, 2 * tpos.y - from.y);
+        self.unit_at(opposite)
+            .is_some_and(|a| a != idx && a != ti && self.units[a].team == self.units[idx].team)
+    }
+
+    /// Danno fisico prima delle variazioni: attacco, difesa, terreno, altezza.
+    fn physical_damage(&self, idx: usize, from: Pos, ti: usize, power: i32, pierce: i32) -> i32 {
+        let (u, t) = (&self.units[idx], &self.units[ti]);
+        let from_h = self.map.tile(from).map_or(0, |t| t.height);
+        let tile = self.map.tile(t.pos).unwrap();
+        let raw = u.stats.atk * power / 100 * 21 / 10;
+        let def = (t.stats.def + tile.terrain.def_bonus()).max(0);
+        let def = def * (100 - (pierce + u.perks.pierce).min(90)) / 100;
+        let dh = (from_h - tile.height).clamp(-3, 3);
+        raw * 100 / (100 + 5 * def) * (100 + 10 * dh) / 100
+    }
+
+    /// Modifiche al danno: chi colpisce, chi subisce, elemento, reazione.
+    #[allow(clippy::too_many_arguments)]
+    fn modify_damage(
+        &self,
+        idx: usize,
+        ti: usize,
+        amount: i32,
+        physical: bool,
+        element: Option<Element>,
+        combo: Option<Combo>,
+        pincer: bool,
+        execute: bool,
+    ) -> i32 {
+        let (u, t) = (&self.units[idx], &self.units[ti]);
+        let mut add = if physical {
+            u.perks.might
+        } else {
+            u.perks.spell
+        };
+        if let Some(e) = element {
+            add += u.perks.boost[e as usize];
+            add += self.omen.map_or(0, |o| o.element_pct(e));
+        }
+        if u.has(Status::Fury) {
+            add += 25;
+        }
+        if u.has(Status::Weak) {
+            add -= 25;
+        }
+        if !physical && u.has(Status::Focus) {
+            add += 25;
+        }
+        if physical && u.has(Status::Burn) {
+            add -= 10;
+        }
+        if u.hp * 3 < u.stats.max_hp {
+            add += u.perks.last_stand;
+        }
+        if pincer {
+            add += PINCER_PCT;
+        }
+        for &(prey, p) in &u.perks.slayer {
+            if is_prey(prey, u, t) {
+                add += p;
+            }
+        }
+        let mut dmg = amount * (100 + add).max(20) / 100;
+        let mut cut = if physical {
+            t.perks.guard
+        } else {
+            t.perks.ward
+        };
+        if t.reflex == Some(Reflex::Wall) {
+            cut += 12;
+        }
+        dmg = dmg * (100 - cut) / 100;
+        if physical && t.has(Status::Aegis) || !physical && t.has(Status::Veil) {
+            dmg = dmg * 2 / 3;
+        }
+        if physical && t.has(Status::Broken) {
+            dmg = dmg * 125 / 100;
+        }
+        if t.has(Status::Marked) {
+            dmg = dmg * 115 / 100;
+        }
+        if t.has(Status::Fury) {
+            dmg = dmg * 110 / 100;
+        }
+        if execute && t.hp * 100 < t.stats.max_hp * 30 {
+            dmg = dmg * 3 / 2;
+        }
+        if t.has_reflex(Reflex::Foresight) {
+            dmg /= 2;
+        }
+        let terrain = self.map.tile(t.pos).unwrap().terrain;
+        dmg = match (element, terrain) {
+            (Some(Element::Thunder), Terrain::Water) => dmg * 5 / 4,
+            (Some(Element::Ice), Terrain::Lava) => dmg / 2,
+            (Some(Element::Fire), Terrain::Water) => dmg / 2,
+            _ => dmg,
+        };
+        if let Some(c) = combo {
+            dmg = dmg * c.damage_pct() / 100;
+        }
+        if element.is_some_and(|e| t.perks.resist.contains(&e)) {
+            dmg /= 2;
+        }
+        dmg.max(1)
     }
 
     /// Effetti previsti di un'abilità lanciata anche da un consumabile.
@@ -610,16 +952,26 @@ impl Battle {
         let u = &self.units[idx];
         let mag = u.stats.mag.max(cast.min_mag);
         let fixed = ab.power * cast.power_pct / 100;
-        let from_h = self.map.tile(from).map_or(0, |t| t.height);
-        let gear = u.gear_effects();
         // Gli attacchi fisici senza elemento prendono quello dell'arma.
         let element = ab.element.or(if ab.kind == Kind::Physical {
-            gear.attack_element
+            u.perks.attack_element
         } else {
             None
         });
         let mut out = Vec::new();
         for (ti, t) in self.units.iter().enumerate() {
+            let mut o = Outcome {
+                target: ti,
+                hit_pct: 100,
+                amount: 0,
+                heal: false,
+                status: None,
+                cleanse: false,
+                crit_pct: 0,
+                hits: ab.hits,
+                combo: None,
+                pincer: false,
+            };
             // La rianimazione cerca solo alleati sconfitti, su caselle libere.
             if ab.revive {
                 if t.condition != Condition::Defeated
@@ -629,14 +981,9 @@ impl Battle {
                 {
                     continue;
                 }
-                out.push(Outcome {
-                    target: ti,
-                    hit_pct: 100,
-                    amount: (t.stats.max_hp * ab.power / 100).max(1),
-                    heal: true,
-                    status: None,
-                    cleanse: false,
-                });
+                o.amount = (t.stats.max_hp * ab.power / 100).max(1);
+                o.heal = true;
+                out.push(o);
                 continue;
             }
             if !t.is_active() {
@@ -646,86 +993,95 @@ impl Battle {
             if tpos.dist(target) > ab.aoe {
                 continue;
             }
+            // Le armi non feriscono chi le impugna.
+            if ti == idx && ab.kind == Kind::Physical {
+                continue;
+            }
             let tile = self.map.tile(tpos).unwrap();
             let ally = t.team == u.team;
             // Gli status negativi colpiscono i nemici, quelli positivi gli alleati.
-            let status = ab
+            o.status = ab
                 .effect
                 .filter(|e| e.status.is_negative() != ally)
                 .or_else(|| {
                     // Effetti al colpo dell'arma: solo colpi fisici sui nemici.
                     (ab.kind == Kind::Physical && !ally && ti != idx)
-                        .then(|| gear.on_hit.first().copied())
+                        .then(|| u.perks.on_hit.first().copied())
                         .flatten()
                 });
-            let cleanse = ab.cleanse && ally;
-            let (hit_pct, amount, heal) = match ab.kind {
+            o.cleanse = ab.cleanse && ally;
+            match ab.kind {
                 Kind::Support => {
-                    if status.is_none() && !cleanse {
+                    let shifts = ab.ct != 0 && ti != idx && (ab.ct > 0) == ally;
+                    if o.status.is_none() && !o.cleanse && !shifts {
                         continue;
                     }
-                    (100, 0, false)
                 }
                 Kind::Heal => {
-                    let full = if ab.fixed {
+                    let mut full = if ab.fixed {
                         fixed
                     } else {
-                        mag * ab.power / 100 * 2
+                        let focus = if u.has(Status::Focus) { 25 } else { 0 };
+                        mag * ab.power / 100 * 2 * (100 + u.perks.healing + focus) / 100
                     };
-                    (100, full * self.healing_pct() / 100, true)
+                    if t.has(Status::Blight) && !ab.restore_mp {
+                        full /= 2;
+                    }
+                    o.amount = (full * self.healing_pct() / 100).max(1);
+                    o.heal = true;
                 }
                 Kind::Physical => {
-                    let raw = u.stats.atk * ab.power / 100 * 2;
-                    let def = t.stats.def + tile.terrain.def_bonus();
-                    let mut dmg = raw * 100 / (100 + 5 * def);
-                    let dh = (from_h - tile.height).clamp(-3, 3);
-                    dmg = dmg * (100 + 10 * dh) / 100;
-                    if t.has(Status::Aegis) {
-                        dmg = dmg * 2 / 3;
-                    }
-                    let hit = if ti == idx || t.has(Status::Sleep) {
+                    o.combo = Combo::of(element, ab.kind, t);
+                    o.pincer = self.pincer(idx, from, ti, tpos);
+                    let base = self.physical_damage(idx, from, ti, ab.power, ab.pierce);
+                    o.amount = self
+                        .modify_damage(idx, ti, base, true, element, o.combo, o.pincer, ab.execute);
+                    let side = facing_bonus(t.facing, tpos, from);
+                    o.hit_pct = if t.has(Status::Sleep) || t.has(Status::Frozen) {
                         100
                     } else {
-                        (90 + facing_bonus(t.facing, tpos, from)
+                        let field = self.field_at(tpos).map_or(0, FieldKind::evade);
+                        let reflex = match t.reflex {
+                            Some(Reflex::Sidestep) => 12,
+                            Some(Reflex::Flow) => 6,
+                            _ => 0,
+                        };
+                        let blind = if u.has(Status::Blind) { 35 } else { 0 };
+                        (90 + side
                             - t.stats.evade
                             - tile.terrain.evade_bonus()
-                            - t.people.terrain_evade(tile.terrain))
-                        .clamp(5, 100)
+                            - t.people.terrain_evade(tile.terrain)
+                            - field
+                            - reflex
+                            - blind)
+                            .clamp(5, 100)
                     };
-                    (hit, dmg, false)
+                    o.crit_pct = (BASE_CRIT
+                        + if self.is_omen(Omen::RedMoon) { 8 } else { 0 }
+                        + u.perks.crit
+                        + if side == 30 { 10 } else { 0 }
+                        + if t.has(Status::Marked) { 10 } else { 0 })
+                    .clamp(0, 75);
                 }
-                Kind::Magic if ab.fixed => (100, fixed, false),
+                Kind::Magic if ab.fixed => {
+                    o.combo = Combo::of(element, ab.kind, t);
+                    o.amount = fixed * o.combo.map_or(100, Combo::damage_pct) / 100;
+                    if element.is_some_and(|e| t.perks.resist.contains(&e)) {
+                        o.amount /= 2;
+                    }
+                    o.amount = o.amount.max(1);
+                }
                 Kind::Magic => {
-                    let raw = mag * ab.power / 100 * 2;
-                    (100, raw * 100 / (100 + 5 * t.stats.res), false)
+                    o.combo = Combo::of(element, ab.kind, t);
+                    let res = t.stats.res.max(0) * (100 - ab.pierce) / 100;
+                    let base = mag * ab.power / 100 * 2 * 100 / (100 + 5 * res);
+                    o.amount = self
+                        .modify_damage(idx, ti, base, false, element, o.combo, false, ab.execute);
+                    o.crit_pct =
+                        (u.perks.crit / 2 + if t.has(Status::Marked) { 5 } else { 0 }).clamp(0, 50);
                 }
-            };
-            let amount = if heal || ab.kind == Kind::Support {
-                amount
-            } else {
-                let amount = match (element, tile.terrain) {
-                    (Some(Element::Thunder), Terrain::Water) => amount * 3 / 2,
-                    (Some(Element::Ice), Terrain::Lava) => amount / 2,
-                    (Some(Element::Fire), Terrain::Water) => amount / 2,
-                    _ => amount,
-                };
-                match element {
-                    Some(el) if t.gear_effects().resist.contains(&el) => amount / 2,
-                    _ => amount,
-                }
-            };
-            out.push(Outcome {
-                target: ti,
-                hit_pct,
-                amount: if ab.kind == Kind::Support {
-                    0
-                } else {
-                    amount.max(1)
-                },
-                heal,
-                status,
-                cleanse,
-            });
+            }
+            out.push(o);
         }
         out
     }
@@ -771,6 +1127,13 @@ impl Battle {
                     to: dest,
                 });
                 self.pick_up(uid, team, dest, &mut ev);
+                if dest != from {
+                    self.step_on(idx, &mut ev);
+                    self.check_victory(&mut ev);
+                    if self.winner.is_none() && !self.units[idx].is_active() {
+                        self.finish_turn(idx, &mut ev);
+                    }
+                }
             }
             Action::Act { ability, target } => {
                 if self.acted {
@@ -858,7 +1221,7 @@ impl Battle {
         let from = self.units[idx].pos;
         self.check_cast(idx, from, cast, target, item)?;
         let ab = ability.def();
-        let violated = self.violations(from, ability, target);
+        let violated = self.violations_cast(from, ability, target, item);
         let outcomes = self.outcomes_cast(idx, from, cast, target);
 
         self.acted = true;
@@ -879,8 +1242,24 @@ impl Battle {
             ability,
             target,
         });
+        if ab.recoil > 0 {
+            // Il prezzo in sangue non uccide mai chi lo paga.
+            let u = &mut self.units[idx];
+            let amount = (u.stats.max_hp * ab.recoil / 100).min(u.hp - 1).max(0);
+            u.hp -= amount;
+            u.tally.damage_taken += amount;
+            ev.push(Event::Damaged {
+                unit: uid,
+                by: uid,
+                amount,
+                hp: u.hp,
+                crit: false,
+                combo: None,
+            });
+        }
 
         let mut xp = 0;
+        let offensive = matches!(ab.kind, Kind::Physical | Kind::Magic);
         for o in outcomes {
             if ab.revive {
                 let t = &mut self.units[o.target];
@@ -914,92 +1293,39 @@ impl Battle {
                 continue;
             }
             if ab.kind == Kind::Support {
-                xp += self.apply_support(o, ev);
+                xp += self.apply_support(idx, o, ev);
+                if ab.ct != 0 && o.target != idx && self.units[o.target].is_active() {
+                    self.shift_ct(o.target, ab.ct, ev);
+                    xp += 6;
+                }
                 continue;
             }
             if o.heal {
                 let amount = self.vary(o.amount);
-                let t = &mut self.units[o.target];
-                let amount = amount.min(t.stats.max_hp - t.hp);
-                t.hp += amount;
-                let (tid, thp) = (t.id, t.hp);
-                self.units[idx].tally.healing_done += amount;
-                ev.push(Event::Healed {
-                    unit: tid,
-                    by: uid,
-                    amount,
-                    hp: thp,
-                });
-                if amount > 0 {
+                if self.heal(o.target, uid, amount, ev) > 0 {
                     xp += 8;
                 }
-                continue;
-            }
-            if !self.rng.percent(o.hit_pct) {
-                self.units[idx].tally.misses += 1;
-                ev.push(Event::Missed {
-                    unit: self.units[o.target].id,
-                    by: uid,
-                });
-                continue;
-            }
-            let amount = self.vary(o.amount);
-            let t = &mut self.units[o.target];
-            let amount = amount.min(t.hp);
-            t.hp -= amount;
-            t.tally.damage_taken += amount;
-            let (tid, thp, tteam, tlevel) = (t.id, t.hp, t.team, t.level);
-            ev.push(Event::Damaged {
-                unit: tid,
-                by: uid,
-                amount,
-                hp: thp,
-            });
-            let enemy = tteam != uteam;
-            if enemy {
-                self.units[idx].tally.damage_dealt += amount;
-                xp += (10 + 2 * (tlevel - ulevel)).clamp(1, 40);
-            }
-            if thp == 0 {
-                self.units[o.target].condition = Condition::Defeated;
-                ev.push(Event::Defeated { unit: tid });
-                if enemy {
-                    self.units[idx].tally.kills += 1;
-                    xp += 20;
-                }
-            }
-            if thp == 0 {
-                self.units[o.target].statuses.clear();
-            } else {
-                // Il dolore sveglia; poi l'eventuale status dell'abilità.
-                if self.units[o.target].remove_status(Status::Sleep) {
-                    ev.push(Event::StatusCleared {
-                        unit: tid,
-                        status: Status::Sleep,
-                    });
+                if o.cleanse {
+                    xp += self.cleanse(o.target, ev);
                 }
                 if let Some(e) = o.status {
-                    self.try_status(o.target, e, ev);
+                    self.try_status(Some(idx), o.target, e, ev);
                 }
+                continue;
             }
-            let gear_drain = if ab.kind == Kind::Physical && enemy {
-                self.units[idx].gear_effects().drain_pct
-            } else {
-                0
-            };
-            let drain_pct = if ab.drain { 50 } else { 0 } + gear_drain;
-            if drain_pct > 0 && o.target != idx && self.units[idx].is_active() {
-                let u = &mut self.units[idx];
-                let gain = (amount * drain_pct / 100).min(u.stats.max_hp - u.hp);
-                if gain > 0 {
-                    u.hp += gain;
-                    ev.push(Event::Healed {
-                        unit: uid,
-                        by: uid,
-                        amount: gain,
-                        hp: u.hp,
-                    });
-                }
+            xp += self.strike(idx, from, cast, o, ulevel, uteam, ev);
+        }
+
+        // Campi: quello dell'abilità e quelli che nascono dagli elementi.
+        self.paint_fields(ability, target, ev);
+
+        let u = &mut self.units[idx];
+        if u.is_active() {
+            if offensive {
+                u.remove_status(Status::Shadow);
+            }
+            if let Some(e) = ab.self_effect {
+                self.try_status(Some(idx), idx, e, ev);
             }
         }
 
@@ -1009,6 +1335,7 @@ impl Battle {
 
         let u = &mut self.units[idx];
         if u.is_active() && xp > 0 && u.gain_xp(xp) > 0 {
+            u.refresh_perks();
             ev.push(Event::LevelUp {
                 unit: u.id,
                 level: u.level,
@@ -1017,11 +1344,743 @@ impl Battle {
         Ok(())
     }
 
+    /// Un attacco (uno o più colpi) contro un bersaglio. Restituisce l'esperienza.
+    #[allow(clippy::too_many_arguments)]
+    fn strike(
+        &mut self,
+        idx: usize,
+        from: Pos,
+        cast: Cast,
+        o: Outcome,
+        ulevel: i32,
+        uteam: u8,
+        ev: &mut Vec<Event>,
+    ) -> i32 {
+        let ab = cast.ability.def();
+        let physical = ab.kind == Kind::Physical;
+        let uid = self.units[idx].id;
+        let enemy = self.units[o.target].team != uteam;
+        let tlevel = self.units[o.target].level;
+        let mut xp = 0;
+        let mut total = 0;
+        let mut combo = o.combo;
+        // Colpo doppio: solo attacchi fisici su un bersaglio solo.
+        let mut hits = vec![100; o.hits.max(1) as usize];
+        let double = self.units[idx].perks.double;
+        if physical && enemy && ab.aoe == 0 && double > 0 && self.rng.percent(double) {
+            hits.push(50);
+        }
+        for pct in hits {
+            if !self.units[o.target].is_active() || !self.units[idx].is_active() {
+                break;
+            }
+            if !self.rng.percent(o.hit_pct) {
+                self.units[idx].tally.misses += 1;
+                ev.push(Event::Missed {
+                    unit: self.units[o.target].id,
+                    by: uid,
+                });
+                if enemy && self.units[o.target].reflex == Some(Reflex::Offbeat) {
+                    ev.push(Event::Reacted {
+                        unit: self.units[o.target].id,
+                        reflex: Reflex::Offbeat,
+                    });
+                    self.shift_ct(o.target, 25, ev);
+                }
+                continue;
+            }
+            let crit = o.crit_pct > 0 && self.rng.percent(o.crit_pct);
+            let mut amount = self.vary(o.amount) * pct / 100;
+            if crit {
+                amount = amount * (CRIT_PCT + self.units[idx].perks.crit_dmg) / 100;
+            }
+            let dealt = self.hurt(o.target, Some(idx), amount.max(1), crit, combo, ev);
+            total += dealt;
+            if enemy {
+                self.units[idx].tally.damage_dealt += dealt;
+            }
+            if let Some(c) = combo.take() {
+                self.apply_combo(idx, o.target, c, dealt, ev);
+            }
+            let down = !self.units[o.target].is_active();
+            if down {
+                if enemy {
+                    xp += 20;
+                    self.on_kill(idx, ev);
+                }
+                break;
+            }
+            // Il dolore sveglia; poi gli status dell'abilità e dell'arma.
+            if self.units[o.target].remove_status(Status::Sleep) {
+                ev.push(Event::StatusCleared {
+                    unit: self.units[o.target].id,
+                    status: Status::Sleep,
+                });
+            }
+            let mut effects: Vec<StatusEffect> = o.status.into_iter().collect();
+            if physical && enemy {
+                let gear = &self.units[idx].perks.on_hit;
+                effects.extend(gear.iter().filter(|e| Some(**e) != o.status));
+            }
+            for e in effects {
+                self.try_status(Some(idx), o.target, e, ev);
+            }
+        }
+        if total == 0 {
+            return xp;
+        }
+        if enemy {
+            xp += (10 + 2 * (tlevel - ulevel)).clamp(1, 40);
+        }
+        let gear_drain = if physical && enemy {
+            self.units[idx].perks.drain_pct
+        } else {
+            0
+        };
+        let drain_pct = if ab.drain { 50 } else { 0 } + gear_drain;
+        if drain_pct > 0 && o.target != idx && self.units[idx].is_active() {
+            let gain = total * drain_pct / 100;
+            self.recover(idx, gain, ev);
+        }
+        let t = &mut self.units[o.target];
+        if t.is_active() {
+            if ab.mp_burn > 0 && enemy {
+                let amount = ab.mp_burn.min(t.mp);
+                t.mp -= amount;
+                if amount > 0 {
+                    ev.push(Event::MpBurned {
+                        unit: t.id,
+                        by: uid,
+                        amount,
+                    });
+                }
+            }
+            if ab.ct != 0 && enemy {
+                self.shift_ct(o.target, ab.ct, ev);
+            }
+            if ab.push != 0 && o.target != idx {
+                self.push(idx, from, o.target, ab.push, ev);
+            }
+            if enemy {
+                self.react(idx, o.target, physical, total, ev);
+            }
+        }
+        xp
+    }
+
+    /// Toglie HP (tenendo conto di scudo di mana e resistenze estreme).
+    /// Restituisce il danno agli HP.
+    fn hurt(
+        &mut self,
+        ti: usize,
+        by: Option<usize>,
+        amount: i32,
+        crit: bool,
+        combo: Option<Combo>,
+        ev: &mut Vec<Event>,
+    ) -> i32 {
+        let by_id = by.map(|b| self.units[b].id);
+        let foe = by.is_some_and(|b| self.units[b].team != self.units[ti].team);
+        let t = &mut self.units[ti];
+        let id = t.id;
+        let mut amount = amount;
+        if foe {
+            t.last_hit_by = by_id;
+            if t.has_reflex(Reflex::Foresight) {
+                t.reflex_spent = true;
+                ev.push(Event::Reacted {
+                    unit: id,
+                    reflex: Reflex::Foresight,
+                });
+            }
+            if t.reflex == Some(Reflex::ManaShield) && t.mp > 0 {
+                let soak = (amount * 30 / 100).min(t.mp);
+                if soak > 0 {
+                    t.mp -= soak;
+                    amount -= soak;
+                    ev.push(Event::Reacted {
+                        unit: id,
+                        reflex: Reflex::ManaShield,
+                    });
+                }
+            }
+        }
+        let mut amount = amount.min(t.hp);
+        let mut endured = false;
+        if amount >= t.hp && t.hp > 1 {
+            if t.has_reflex(Reflex::DragonHeart) {
+                t.reflex_spent = true;
+                endured = true;
+            } else if t.perks.undying && !t.undying_spent {
+                t.undying_spent = true;
+                endured = true;
+            }
+            if endured {
+                amount = t.hp - 1;
+            }
+        }
+        t.hp -= amount;
+        t.tally.damage_taken += amount;
+        ev.push(Event::Damaged {
+            unit: id,
+            by: by_id.unwrap_or(id),
+            amount,
+            hp: t.hp,
+            crit,
+            combo,
+        });
+        if endured {
+            ev.push(Event::Endured { unit: id });
+        }
+        if t.hp == 0 {
+            self.defeat(ti, ev);
+        }
+        amount
+    }
+
+    /// Un'unità cade KO.
+    fn defeat(&mut self, ti: usize, ev: &mut Vec<Event>) {
+        let t = &mut self.units[ti];
+        t.hp = 0;
+        t.condition = Condition::Defeated;
+        t.statuses.clear();
+        ev.push(Event::Defeated { unit: t.id });
+        for i in 0..self.units.len() {
+            if i != ti && self.units[i].is_active() && self.units[i].reflex == Some(Reflex::Harvest)
+            {
+                let u = &mut self.units[i];
+                ev.push(Event::Reacted {
+                    unit: u.id,
+                    reflex: Reflex::Harvest,
+                });
+                u.mp = (u.mp + 6).min(u.stats.max_mp);
+                let gain = u.stats.max_hp / 10;
+                self.recover(i, gain, ev);
+            }
+        }
+    }
+
+    /// Chi abbatte un nemico raccoglie i premi dei suoi oggetti e talenti.
+    fn on_kill(&mut self, idx: usize, ev: &mut Vec<Event>) {
+        let u = &mut self.units[idx];
+        u.tally.kills += 1;
+        if !u.is_active() {
+            return;
+        }
+        u.mp = (u.mp + u.perks.mana_on_kill).min(u.stats.max_mp);
+        let gain = u.stats.max_hp * u.perks.life_on_kill / 100;
+        self.recover(idx, gain, ev);
+    }
+
+    /// Recupero su sé stessi (assorbimento, premi): non è una cura lanciata.
+    fn recover(&mut self, idx: usize, amount: i32, ev: &mut Vec<Event>) {
+        let u = &mut self.units[idx];
+        let amount = if u.has(Status::Blight) {
+            amount / 2
+        } else {
+            amount
+        };
+        let gain = amount.min(u.stats.max_hp - u.hp);
+        if gain > 0 && u.is_active() {
+            u.hp += gain;
+            ev.push(Event::Healed {
+                unit: u.id,
+                by: u.id,
+                amount: gain,
+                hp: u.hp,
+            });
+        }
+    }
+
+    fn heal(&mut self, ti: usize, by: UnitId, amount: i32, ev: &mut Vec<Event>) -> i32 {
+        let t = &mut self.units[ti];
+        let amount = amount.min(t.stats.max_hp - t.hp).max(0);
+        t.hp += amount;
+        ev.push(Event::Healed {
+            unit: t.id,
+            by,
+            amount,
+            hp: t.hp,
+        });
+        if let Some(u) = self.units.get_mut(by as usize) {
+            u.tally.healing_done += amount;
+        }
+        amount
+    }
+
+    fn shift_ct(&mut self, ti: usize, amount: i32, ev: &mut Vec<Event>) {
+        let t = &mut self.units[ti];
+        let before = t.ct;
+        t.ct = (t.ct + amount).max(-40);
+        ev.push(Event::CtShifted {
+            unit: t.id,
+            amount: t.ct - before,
+        });
+    }
+
+    /// Conseguenze di una reazione elementale.
+    fn apply_combo(&mut self, idx: usize, ti: usize, c: Combo, dealt: i32, ev: &mut Vec<Event>) {
+        let tid = self.units[ti].id;
+        let pos = self.units[ti].pos;
+        let uteam = self.units[idx].team;
+        let clear = |b: &mut Battle, s: Status, ev: &mut Vec<Event>| {
+            if b.units[ti].remove_status(s) {
+                ev.push(Event::StatusCleared {
+                    unit: tid,
+                    status: s,
+                });
+            }
+        };
+        let sure = |status, duration| StatusEffect {
+            status,
+            chance: 100,
+            duration,
+        };
+        match c {
+            Combo::Conduct => {
+                clear(self, Status::Wet, ev);
+                for i in 0..self.units.len() {
+                    let v = &self.units[i];
+                    if i != ti
+                        && i != idx
+                        && v.is_active()
+                        && v.team != uteam
+                        && v.pos.dist(pos) <= 2
+                        && v.has(Status::Wet)
+                    {
+                        let shock = (dealt * 35 / 100).max(1);
+                        let d = self.hurt(i, Some(idx), shock, false, Some(Combo::Conduct), ev);
+                        self.units[idx].tally.damage_dealt += d;
+                        if !self.units[i].is_active() {
+                            self.on_kill(idx, ev);
+                        }
+                    }
+                }
+            }
+            Combo::Freeze => {
+                clear(self, Status::Wet, ev);
+                if self.units[ti].is_active() {
+                    let e = StatusEffect {
+                        status: Status::Frozen,
+                        chance: 80,
+                        duration: 1,
+                    };
+                    self.try_status(Some(idx), ti, e, ev);
+                }
+            }
+            Combo::Steam => {
+                clear(self, Status::Burn, ev);
+                clear(self, Status::Frozen, ev);
+                self.set_field(pos, FieldKind::Mist, 1, ev);
+            }
+            Combo::Detonate => clear(self, Status::Poison, ev),
+            Combo::Spread => {
+                for i in 0..self.units.len() {
+                    let v = &self.units[i];
+                    if i != ti && v.is_active() && v.team != uteam && v.pos.dist(pos) == 1 {
+                        self.try_status(Some(idx), i, sure(Status::Burn, 2), ev);
+                    }
+                }
+            }
+            Combo::Mud => {
+                clear(self, Status::Wet, ev);
+                if self.units[ti].is_active() {
+                    self.try_status(Some(idx), ti, sure(Status::Burden, 2), ev);
+                }
+            }
+            Combo::Shatter => {
+                clear(self, Status::Frozen, ev);
+                if self.units[ti].is_active() {
+                    self.try_status(Some(idx), ti, sure(Status::Broken, 2), ev);
+                }
+            }
+            Combo::Exorcise => {
+                clear(self, Status::Blight, ev);
+                clear(self, Status::Doom, ev);
+            }
+            Combo::Wither => {
+                clear(self, Status::Regen, ev);
+                if self.units[idx].is_active() {
+                    self.try_status(Some(idx), idx, sure(Status::Regen, 2), ev);
+                }
+            }
+        }
+    }
+
+    /// Reazioni di chi ha subito un attacco nemico ed è ancora in piedi.
+    fn react(&mut self, idx: usize, ti: usize, physical: bool, total: i32, ev: &mut Vec<Event>) {
+        let t = &self.units[ti];
+        if t.has(Status::Sleep) || t.has(Status::Frozen) {
+            return;
+        }
+        let (tid, tpos) = (t.id, t.pos);
+        let close = self.units[idx].pos.dist(tpos) == 1;
+        let low = |pct: i32| t.hp * 100 < t.stats.max_hp * pct;
+        let reflex = t.reflex;
+        let fires = match reflex {
+            Some(Reflex::Counter | Reflex::StaticCharge) => physical && close,
+            Some(Reflex::Caltrops) => close,
+            Some(Reflex::Stoneform) => physical && !t.has(Status::Aegis),
+            Some(Reflex::SpellEater) => !physical,
+            Some(Reflex::FirstAid) => !t.reflex_spent && low(35),
+            Some(Reflex::Vanish) => !t.reflex_spent && low(50),
+            Some(Reflex::Refrain | Reflex::TimeSlip | Reflex::HotBlood) => true,
+            _ => false,
+        };
+        let chance = t.perks.counter + if reflex == Some(Reflex::Flow) { 40 } else { 0 };
+        let thorns = t.perks.thorns;
+        if fires {
+            let r = reflex.unwrap();
+            ev.push(Event::Reacted {
+                unit: tid,
+                reflex: r,
+            });
+            if r.once() {
+                self.units[ti].reflex_spent = true;
+            }
+            let max_hp = self.units[ti].stats.max_hp;
+            match r {
+                Reflex::Counter => self.riposte(ti, idx, 60, ev),
+                Reflex::StaticCharge => {
+                    let shock = (self.units[idx].stats.max_hp * 6 / 100).max(1);
+                    self.retaliate(ti, idx, shock, ev);
+                }
+                Reflex::Caltrops => {
+                    let at = self.units[idx].pos;
+                    self.set_field(at, FieldKind::Thorns, 2, ev);
+                }
+                Reflex::Stoneform => {
+                    self.units[ti].add_status(Status::Aegis, 1);
+                    ev.push(Event::StatusApplied {
+                        unit: tid,
+                        status: Status::Aegis,
+                    });
+                }
+                Reflex::SpellEater => {
+                    let u = &mut self.units[ti];
+                    let amount = (u.stats.max_mp / 10).max(2).min(u.stats.max_mp - u.mp);
+                    u.mp += amount;
+                    ev.push(Event::MpRestored {
+                        unit: tid,
+                        by: tid,
+                        amount,
+                        mp: u.mp,
+                    });
+                }
+                Reflex::FirstAid => self.recover(ti, max_hp / 4, ev),
+                Reflex::Vanish => {
+                    self.units[ti].add_status(Status::Shadow, 2);
+                    ev.push(Event::StatusApplied {
+                        unit: tid,
+                        status: Status::Shadow,
+                    });
+                }
+                Reflex::Refrain => {
+                    let team = self.units[ti].team;
+                    for i in 0..self.units.len() {
+                        let v = &self.units[i];
+                        if v.is_active() && v.team == team && v.pos.dist(tpos) <= 1 {
+                            let gain = v.stats.max_hp * 4 / 100;
+                            self.recover(i, gain, ev);
+                        }
+                    }
+                }
+                Reflex::TimeSlip => self.shift_ct(idx, -12, ev),
+                Reflex::HotBlood => self.shift_ct(ti, 10, ev),
+                _ => {}
+            }
+        }
+        if physical && close && self.units[idx].is_active() && self.units[ti].is_active() {
+            if thorns > 0 {
+                self.retaliate(ti, idx, (total * thorns / 100).max(1), ev);
+            }
+            if chance > 0 && self.units[idx].is_active() && self.rng.percent(chance) {
+                self.riposte(ti, idx, 70, ev);
+            }
+        }
+    }
+
+    /// Colpo di risposta: attacco semplice a potenza ridotta.
+    fn riposte(&mut self, ti: usize, idx: usize, power: i32, ev: &mut Vec<Event>) {
+        if !self.units[idx].is_active() || !self.units[ti].is_active() {
+            return;
+        }
+        let from = self.units[ti].pos;
+        let element = self.units[ti].perks.attack_element;
+        let base = self.physical_damage(ti, from, idx, power, 0);
+        let amount = self.modify_damage(ti, idx, base, true, element, None, false, false);
+        let amount = self.vary(amount);
+        self.retaliate(ti, idx, amount, ev);
+    }
+
+    /// Danno di risposta: non provoca altre reazioni.
+    fn retaliate(&mut self, ti: usize, idx: usize, amount: i32, ev: &mut Vec<Event>) {
+        let d = self.hurt(idx, Some(ti), amount, false, None, ev);
+        self.units[ti].tally.damage_dealt += d;
+        if !self.units[idx].is_active() {
+            self.on_kill(ti, ev);
+        }
+    }
+
+    /// Spinge (o attira) un'unità: urti, cadute, acqua e rovi fanno male.
+    fn push(&mut self, idx: usize, from: Pos, ti: usize, force: i32, ev: &mut Vec<Event>) {
+        let t = &self.units[ti];
+        if t.has(Status::Root) || t.pos == from {
+            return;
+        }
+        let mut steps = force.abs() + self.is_omen(Omen::Gale) as i32;
+        if t.people == People::Stonekin {
+            steps -= 1;
+        }
+        let dir = if force > 0 {
+            Dir::toward(from, t.pos)
+        } else {
+            Dir::toward(t.pos, from)
+        };
+        let (dx, dy) = dir.vec();
+        let start = t.pos;
+        let mut pos = start;
+        let mut pct = 0;
+        let soft = t.has(Status::Flight) || t.people == People::Winged || t.class == Class::Dragoon;
+        let mut bumped = None;
+        for _ in 0..steps {
+            let next = Pos::new(pos.x + dx, pos.y + dy);
+            let Some(tile) = self.map.tile(next) else {
+                break;
+            };
+            let here = self.map.tile(pos).unwrap().height;
+            if let Some(other) = self.unit_at(next) {
+                pct += 5;
+                bumped = Some(other);
+                break;
+            }
+            if tile.height > here + 1 {
+                pct += 6;
+                break;
+            }
+            pos = next;
+            let drop = here - tile.height;
+            if drop > 1 && !soft {
+                pct += 6 * (drop - 1);
+            }
+        }
+        if pos == start && pct == 0 {
+            return;
+        }
+        let t = &mut self.units[ti];
+        t.pos = pos;
+        let fall = (t.stats.max_hp * pct.min(40) / 100).min(t.hp);
+        t.hp -= fall;
+        t.tally.damage_taken += fall;
+        let enemy = self.units[idx].team != self.units[ti].team;
+        if enemy {
+            self.units[idx].tally.damage_dealt += fall;
+        }
+        let t = &self.units[ti];
+        ev.push(Event::Pushed {
+            unit: t.id,
+            from: start,
+            to: pos,
+            fall,
+            hp: t.hp,
+        });
+        if t.hp == 0 {
+            self.defeat(ti, ev);
+            if enemy {
+                self.on_kill(idx, ev);
+            }
+        } else if pos != start {
+            self.step_on(ti, ev);
+        }
+        if let Some(o) = bumped {
+            let v = &self.units[o];
+            let amount = (v.stats.max_hp * 5 / 100).max(1).min(v.hp - 1);
+            if amount > 0 && o != idx {
+                self.hurt(o, None, amount, false, None, ev);
+            }
+        }
+    }
+
+    /// Conseguenze immediate della casella su cui ci si ferma.
+    fn step_on(&mut self, idx: usize, ev: &mut Vec<Event>) {
+        let u = &self.units[idx];
+        if !u.is_active() || u.has(Status::Flight) {
+            return;
+        }
+        if self.field_at(u.pos) == Some(FieldKind::Thorns) {
+            let amount = (u.stats.max_hp * 5 / 100).max(1);
+            self.field_damage(idx, FieldKind::Thorns, amount, ev);
+        }
+    }
+
+    fn field_damage(&mut self, idx: usize, kind: FieldKind, amount: i32, ev: &mut Vec<Event>) {
+        let u = &mut self.units[idx];
+        let amount = amount.min(u.hp);
+        u.hp -= amount;
+        u.tally.damage_taken += amount;
+        ev.push(Event::FieldDamage {
+            unit: u.id,
+            kind,
+            amount,
+            hp: u.hp,
+        });
+        if u.hp == 0 {
+            self.defeat(idx, ev);
+        }
+    }
+
+    /// Mette un campo su una casella per tanti giri (un giro = un turno per
+    /// ogni unità in piedi).
+    fn set_field(&mut self, pos: Pos, kind: FieldKind, rounds: i32, ev: &mut Vec<Event>) {
+        let Some(tile) = self.map.tile(pos) else {
+            return;
+        };
+        // Niente fuoco sull'acqua, niente ghiaccio sulla lava, niente rovi nella lava.
+        let ok = match (kind, tile.terrain) {
+            (FieldKind::Fire, Terrain::Water) => self.field_at(pos) == Some(FieldKind::Ice),
+            (FieldKind::Ice | FieldKind::Thorns, Terrain::Lava) => false,
+            _ => true,
+        };
+        if !ok {
+            return;
+        }
+        let alive = self.units.iter().filter(|u| u.is_active()).count().max(2) as i32;
+        let until = self.turn + (rounds * alive) as u32;
+        self.fields.retain(|f| f.pos != pos);
+        self.fields.push(Field { pos, kind, until });
+        ev.push(Event::FieldSet { pos, kind });
+    }
+
+    fn clear_field(&mut self, pos: Pos, ev: &mut Vec<Event>) {
+        if let Some(i) = self.fields.iter().position(|f| f.pos == pos) {
+            let f = self.fields.remove(i);
+            ev.push(Event::FieldGone { pos, kind: f.kind });
+        }
+    }
+
+    fn expire_fields(&mut self, ev: &mut Vec<Event>) {
+        let turn = self.turn;
+        for f in self.fields.iter().filter(|f| f.until <= turn) {
+            ev.push(Event::FieldGone {
+                pos: f.pos,
+                kind: f.kind,
+            });
+        }
+        self.fields.retain(|f| f.until > turn);
+    }
+
+    /// Campi creati, trasformati o spenti da un'abilità sulla sua area.
+    fn paint_fields(&mut self, ability: AbilityId, target: Pos, ev: &mut Vec<Event>) {
+        let ab = ability.def();
+        let element = ab.element;
+        if ab.field.is_none() && element.is_none() {
+            return;
+        }
+        let area: Vec<Pos> = self
+            .map
+            .positions()
+            .filter(|p| p.dist(target) <= ab.aoe)
+            .collect();
+        for p in area {
+            if let Some((kind, rounds)) = ab.field {
+                self.set_field(p, kind, rounds, ev);
+                continue;
+            }
+            let here = self.field_at(p);
+            let terrain = self.map.tile(p).unwrap().terrain;
+            match (element, here) {
+                (Some(Element::Water | Element::Ice), Some(FieldKind::Fire)) => {
+                    self.set_field(p, FieldKind::Mist, 1, ev);
+                }
+                (Some(Element::Fire), Some(FieldKind::Ice)) => self.clear_field(p, ev),
+                (Some(Element::Fire), Some(FieldKind::Miasma | FieldKind::Thorns)) => {
+                    self.set_field(p, FieldKind::Fire, 1, ev);
+                }
+                (Some(Element::Wind), Some(FieldKind::Mist | FieldKind::Miasma)) => {
+                    self.clear_field(p, ev);
+                }
+                (Some(Element::Holy), Some(FieldKind::Miasma)) => self.clear_field(p, ev),
+                (Some(Element::Fire), None) if terrain == Terrain::Thicket => {
+                    self.set_field(p, FieldKind::Fire, 2, ev);
+                }
+                (Some(Element::Ice), None) if terrain == Terrain::Water => {
+                    self.set_field(p, FieldKind::Ice, 3, ev);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Effetti del campo (e dell'acqua) su chi termina il turno sulla casella.
+    fn field_effects(&mut self, idx: usize, ev: &mut Vec<Event>) {
+        let u = &self.units[idx];
+        if !u.is_active() {
+            return;
+        }
+        let max = u.stats.max_hp;
+        let flying = u.has(Status::Flight);
+        let sure = |status, duration| StatusEffect {
+            status,
+            chance: 100,
+            duration,
+        };
+        match self.field_at(u.pos) {
+            Some(FieldKind::Fire) if !u.people.lava_proof() => {
+                let half = u.perks.resist.contains(&Element::Fire);
+                let amount = (max * if half { 3 } else { 6 } / 100).max(1);
+                self.field_damage(idx, FieldKind::Fire, amount, ev);
+                if self.units[idx].is_active() {
+                    self.try_status(None, idx, sure(Status::Burn, 2), ev);
+                }
+            }
+            Some(FieldKind::Miasma) => {
+                self.try_status(None, idx, sure(Status::Poison, 3), ev);
+            }
+            Some(FieldKind::Thorns) if !flying => {
+                self.field_damage(idx, FieldKind::Thorns, (max * 5 / 100).max(1), ev);
+            }
+            Some(FieldKind::Holy) => {
+                let gain = max * 6 / 100 * self.healing_pct() / 100;
+                self.recover(idx, gain, ev);
+            }
+            None => {
+                let terrain = self.map.tile(u.pos).unwrap().terrain;
+                if terrain == Terrain::Water && !flying && !u.has(Status::Wet) {
+                    self.try_status(None, idx, sure(Status::Wet, 2), ev);
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// Tira la probabilità e applica uno status; restituisce se è riuscito.
-    fn try_status(&mut self, target: usize, e: StatusEffect, ev: &mut Vec<Event>) -> bool {
-        let id = self.units[target].id;
-        let immune = self.units[target].gear_effects().immune.contains(&e.status);
-        if immune || !self.rng.percent(e.chance) {
+    fn try_status(
+        &mut self,
+        by: Option<usize>,
+        target: usize,
+        e: StatusEffect,
+        ev: &mut Vec<Event>,
+    ) -> bool {
+        let mut chance = e.chance;
+        let foe = by.is_some_and(|b| self.units[b].team != self.units[target].team);
+        let t = &self.units[target];
+        let id = t.id;
+        if e.status.is_negative() {
+            if let Some(b) = by.filter(|_| foe) {
+                chance = chance * (100 + self.units[b].perks.potency) / 100;
+            }
+            if foe && self.is_omen(Omen::WitchHour) {
+                chance = chance * 125 / 100;
+            }
+            chance = chance * (100 - t.perks.tenacity) / 100;
+            if t.reflex == Some(Reflex::Antidote) {
+                chance /= 2;
+            }
+            if t.elite && matches!(e.status, Status::Sleep | Status::Frozen | Status::Doom) {
+                chance /= 2;
+            }
+        }
+        if t.perks.immune.contains(&e.status) || !self.rng.percent(chance) {
             ev.push(Event::StatusResisted {
                 unit: id,
                 status: e.status,
@@ -1041,81 +2100,90 @@ impl Battle {
         true
     }
 
-    /// Abilità di supporto: purificazione e/o status. Restituisce l'esperienza.
-    fn apply_support(&mut self, o: Outcome, ev: &mut Vec<Event>) -> i32 {
+    /// Toglie gli status negativi. Restituisce l'esperienza.
+    fn cleanse(&mut self, ti: usize, ev: &mut Vec<Event>) -> i32 {
         let mut xp = 0;
-        let id = self.units[o.target].id;
+        let id = self.units[ti].id;
+        for s in self.units[ti].negative_statuses() {
+            self.units[ti].remove_status(s);
+            ev.push(Event::StatusCleared {
+                unit: id,
+                status: s,
+            });
+            xp += 6;
+        }
+        xp
+    }
+
+    /// Abilità di supporto: purificazione e/o status. Restituisce l'esperienza.
+    fn apply_support(&mut self, idx: usize, o: Outcome, ev: &mut Vec<Event>) -> i32 {
+        let mut xp = 0;
         if o.cleanse {
-            for s in self.units[o.target].negative_statuses() {
-                self.units[o.target].remove_status(s);
-                ev.push(Event::StatusCleared {
-                    unit: id,
-                    status: s,
-                });
-                xp += 6;
-            }
+            xp += self.cleanse(o.target, ev);
         }
         if let Some(e) = o.status
-            && self.try_status(o.target, e, ev)
+            && self.try_status(Some(idx), o.target, e, ev)
         {
             xp += 6;
         }
         xp
     }
 
-    /// Effetti di fine turno dell'unità: veleno, rigenerazione, durate.
+    /// Effetti di fine turno dell'unità: veleno, ustione, rigenerazione, durate.
     fn end_of_turn_effects(&mut self, idx: usize, ev: &mut Vec<Event>) {
         let healing = self.healing_pct();
-        let u = &mut self.units[idx];
-        if !u.is_active() {
+        if !self.units[idx].is_active() {
             return;
         }
-        let id = u.id;
-        let tick = (u.stats.max_hp * crate::status::TICK_PCT / 100).max(1);
-        if u.has(Status::Poison) {
-            let amount = tick.min(u.hp);
+        let max = self.units[idx].stats.max_hp;
+        let id = self.units[idx].id;
+        for (status, pct) in [
+            (Status::Poison, crate::status::TICK_PCT),
+            (Status::Burn, crate::status::BURN_PCT),
+        ] {
+            let u = &mut self.units[idx];
+            if !u.has(status) {
+                continue;
+            }
+            let amount = (max * pct / 100).max(1).min(u.hp);
             u.hp -= amount;
             u.tally.damage_taken += amount;
             ev.push(Event::StatusDamage {
                 unit: id,
-                status: Status::Poison,
+                status,
                 amount,
                 hp: u.hp,
             });
             if u.hp == 0 {
-                u.condition = Condition::Defeated;
-                u.statuses.clear();
-                ev.push(Event::Defeated { unit: id });
+                self.defeat(idx, ev);
                 return;
             }
         }
-        let gear_regen = u.gear_effects().regen_pct;
-        if gear_regen > 0 && !u.has(Status::Regen) {
-            let amount = (u.stats.max_hp * gear_regen / 100 * healing / 100)
-                .max(1)
-                .min(u.stats.max_hp - u.hp);
+        let u = &mut self.units[idx];
+        let gear_regen = u.perks.regen_pct;
+        if gear_regen < 0 {
+            // Oggetti maledetti: tolgono HP ma non uccidono.
+            let amount = (max * -gear_regen / 100).max(1).min(u.hp - 1);
             if amount > 0 {
-                u.hp += amount;
-                ev.push(Event::Healed {
+                u.hp -= amount;
+                ev.push(Event::Damaged {
                     unit: id,
                     by: id,
                     amount,
                     hp: u.hp,
+                    crit: false,
+                    combo: None,
                 });
             }
+        } else if u.has(Status::Regen) {
+            let amount =
+                (max * crate::status::TICK_PCT.max(gear_regen) / 100 * healing / 100).max(1);
+            self.recover(idx, amount, ev);
+        } else if gear_regen > 0 {
+            let amount = (max * gear_regen / 100 * healing / 100).max(1);
+            self.recover(idx, amount, ev);
         }
-        if u.has(Status::Regen) {
-            let amount = (tick * healing / 100).max(1).min(u.stats.max_hp - u.hp);
-            if amount > 0 {
-                u.hp += amount;
-                ev.push(Event::Healed {
-                    unit: id,
-                    by: id,
-                    amount,
-                    hp: u.hp,
-                });
-            }
-        }
+        let u = &mut self.units[idx];
         let mut expired = Vec::new();
         for (s, turns) in u.statuses.iter_mut() {
             *turns -= 1;
@@ -1124,11 +2192,27 @@ impl Battle {
             }
         }
         for s in expired {
-            u.remove_status(s);
+            self.units[idx].remove_status(s);
             ev.push(Event::StatusExpired {
                 unit: id,
                 status: s,
             });
+            if s == Status::Doom {
+                let u = &mut self.units[idx];
+                let amount = if u.elite { u.hp / 2 } else { u.hp };
+                u.hp -= amount;
+                u.tally.damage_taken += amount;
+                ev.push(Event::StatusDamage {
+                    unit: id,
+                    status: s,
+                    amount,
+                    hp: u.hp,
+                });
+                if u.hp == 0 {
+                    self.defeat(idx, ev);
+                    return;
+                }
+            }
         }
     }
 
@@ -1164,28 +2248,47 @@ impl Battle {
             }
             let (id, team, pos, level) = (u.id, u.team as usize, u.pos, u.level);
             self.loot_rolled.push(id);
-            let champion = self.loot_rules.champion == Some(id);
-            let chance = if champion {
+            // La fortuna di chi ha dato l'ultimo colpo conta.
+            let luck = u
+                .last_hit_by
+                .and_then(|k| self.units.get(k as usize))
+                .map_or(0, |k| k.perks.fortune)
+                + if self.is_omen(Omen::Fortune) { 45 } else { 0 };
+            let base = self.loot_rules.chance[team];
+            let special = base > 0 && (self.loot_rules.champion == Some(id) || u.elite);
+            let chance = if special {
                 100
             } else {
-                self.loot_rules.chance[team]
+                base * (100 + luck) / 100
             };
             if chance <= 0 || !self.rng.percent(chance) {
                 continue;
             }
-            let boost = self.loot_rules.boost[team] + if champion { 4 } else { 0 };
-            let item = gear::roll_item(&mut self.rng, level, boost);
-            self.loot.push(LootDrop {
-                pos,
-                item,
-                team: team as u8,
-                from: id,
-            });
-            ev.push(Event::LootDropped {
-                unit: id,
-                pos,
-                rarity: item.rarity(),
-            });
+            let boost = self.loot_rules.boost[team] + luck / 15 + if special { 4 } else { 0 };
+            // Campioni e nemesi lasciano due oggetti.
+            for _ in 0..1 + special as usize {
+                // Metà delle volte il bottino si adatta a chi può raccoglierlo.
+                let foes: Vec<Class> = self
+                    .units
+                    .iter()
+                    .filter(|o| o.team as usize != team)
+                    .map(|o| o.class)
+                    .collect();
+                let wearer =
+                    (!foes.is_empty()).then(|| foes[self.rng.below(foes.len() as u32) as usize]);
+                let item = gear::roll_item_for(&mut self.rng, level, boost, wearer);
+                self.loot.push(LootDrop {
+                    pos,
+                    item,
+                    team: team as u8,
+                    from: id,
+                });
+                ev.push(Event::LootDropped {
+                    unit: id,
+                    pos,
+                    rarity: item.rarity(),
+                });
+            }
         }
     }
 
@@ -1241,6 +2344,7 @@ impl Battle {
                 }
             }
         }
+        self.field_effects(idx, ev);
         self.end_of_turn_effects(idx, ev);
         let u = &mut self.units[idx];
         u.ct -= 60 + 20 * self.moved as i32 + 20 * self.acted as i32;
@@ -1273,6 +2377,8 @@ impl Battle {
             }
             let idx = pick.expect("almeno un'unità pronta");
             self.turn += 1;
+            self.expire_fields(ev);
+            self.omen_round(ev);
             let u = &mut self.units[idx];
             if u.suspended > 0 {
                 u.suspended -= 1;
@@ -1280,7 +2386,7 @@ impl Battle {
                 ev.push(Event::TurnSkipped { unit: u.id });
                 continue;
             }
-            if u.has(Status::Sleep) {
+            if u.has(Status::Sleep) || u.has(Status::Frozen) {
                 u.ct -= 60;
                 let id = u.id;
                 ev.push(Event::Asleep { unit: id });
@@ -1292,7 +2398,13 @@ impl Battle {
                 continue;
             }
             let u = &mut self.units[idx];
-            u.mp = (u.mp + (u.stats.max_mp / 10).max(2)).min(u.stats.max_mp);
+            let link = if u.reflex == Some(Reflex::SpiritLink) {
+                5
+            } else {
+                0
+            };
+            let flow = (u.stats.max_mp / 10).max(2) + u.perks.mana_regen + link;
+            u.mp = (u.mp + flow).clamp(0, u.stats.max_mp);
             self.active = Some(idx);
             self.moved = false;
             self.acted = false;
@@ -1357,13 +2469,31 @@ impl Battle {
             for (st, turns) in &u.statuses {
                 h.i32(*st as i32 * 1000 + turns);
             }
+            h.i32(u.reflex_spent as i32 * 2 + u.undying_spent as i32);
+        }
+        for f in &self.fields {
+            for v in [f.pos.x, f.pos.y, f.kind as i32, f.until as i32] {
+                h.i32(v);
+            }
         }
         h.0
     }
 }
 
+/// Il bersaglio è una preda di questo tipo?
+fn is_prey(p: gear::Prey, u: &Unit, t: &Unit) -> bool {
+    use gear::Prey;
+    match p {
+        Prey::Heavy => t.heavy_armor() || t.stats.def >= t.stats.atk,
+        Prey::Caster => t.stats.mag > t.stats.atk,
+        Prey::Healer => t.class.is_support(),
+        Prey::Swift => t.stats.evade >= 12,
+        Prey::Elder => t.level > u.level,
+    }
+}
+
 /// Bonus al colpire in base al lato da cui arriva l'attacco.
-fn facing_bonus(target_facing: Dir, target: Pos, attacker: Pos) -> i32 {
+pub(crate) fn facing_bonus(target_facing: Dir, target: Pos, attacker: Pos) -> i32 {
     if target == attacker {
         return 0;
     }

@@ -2,10 +2,13 @@
 
 use crate::ability::AbilityId;
 use crate::class::{Class, MAX_LEVEL, Stats};
-use crate::gear::{GearEffects, ItemRef};
+use crate::gear::{ItemRef, Perks};
 use crate::item::sanitize_loadout;
+use crate::job::{Picks, Reflex, legacy};
 use crate::map::{Dir, Pos, Terrain};
 use crate::people::People;
+use crate::persona::Temper;
+use crate::sets::active_bonuses;
 use crate::status::Status;
 
 pub type UnitId = u32;
@@ -56,6 +59,24 @@ pub struct UnitSetup {
     /// Popolo (statistiche, movimento, terreni).
     #[cfg_attr(feature = "serde", serde(default))]
     pub people: People,
+    /// Seconda scuola: se ne usano l'innata e le abilità padroneggiate.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub second: Option<Class>,
+    /// Reazione portata in battaglia.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub reflex: Option<Reflex>,
+    /// Talenti scelti nella classe attuale.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub talents: Picks,
+    /// Classi portate al grado massimo (doni permanenti).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub legacies: Vec<Class>,
+    /// Carattere, per l'IA e le battute (`None`: quello naturale della classe).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub temper: Option<Temper>,
+    /// Campione o nemesi: resiste alla Condanna e lascia un bottino migliore.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub elite: bool,
 }
 
 impl UnitSetup {
@@ -70,6 +91,12 @@ impl UnitSetup {
             mastered: Vec::new(),
             bag: Vec::new(),
             people: People::Human,
+            second: None,
+            reflex: None,
+            talents: Picks::default(),
+            legacies: Vec::new(),
+            temper: None,
+            elite: false,
         }
     }
 
@@ -108,16 +135,38 @@ pub struct Unit {
     /// Status attivi con i turni rimanenti (ordine d'arrivo, deterministico).
     #[cfg_attr(feature = "serde", serde(default))]
     pub statuses: Vec<(Status, i32)>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub second: Option<Class>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub reflex: Option<Reflex>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub talents: Picks,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub legacies: Vec<Class>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub temper: Option<Temper>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub elite: bool,
+    /// Reazione «una volta per battaglia» già spesa.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub reflex_spent: bool,
+    /// Ultima resistenza degli oggetti già spesa.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub undying_spent: bool,
+    /// Ultimo nemico che l'ha ferito.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub last_hit_by: Option<UnitId>,
+    /// Somma di oggetti, completi e talenti: si ricalcola, non si trasmette.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub perks: Perks,
 }
 
 impl Unit {
     pub fn new(id: UnitId, setup: &UnitSetup, pos: Pos, facing: Dir) -> Self {
         let level = setup.level.clamp(1, MAX_LEVEL);
         let equipment = sanitize_loadout(setup.class, &setup.equipment);
-        let stats = setup
-            .people
-            .apply(stats_with(setup.class, level, &equipment));
-        Unit {
+        let stats = full_stats(setup, level, &equipment);
+        let mut u = Unit {
             id,
             name: setup.name.clone(),
             team: setup.team,
@@ -145,18 +194,50 @@ impl Unit {
             penalties: 0,
             tally: Tally::default(),
             statuses: Vec::new(),
-        }
+            second: setup.second.filter(|c| *c != setup.class),
+            reflex: setup.reflex,
+            talents: setup.talents,
+            legacies: setup.legacies.clone(),
+            temper: setup.temper,
+            elite: setup.elite,
+            reflex_spent: false,
+            undying_spent: false,
+            last_hit_by: None,
+            perks: Perks::default(),
+        };
+        u.refresh_perks();
+        u
     }
 
-    /// Effetti speciali dell'equipaggiamento (al colpo, resistenze, rigenerazione...).
-    pub fn gear_effects(&self) -> GearEffects {
-        let mut g = GearEffects::default();
+    /// Ricalcola la somma di oggetti, completi e talenti.
+    pub fn refresh_perks(&mut self) {
+        let mut p = Perks::default();
         for it in &self.equipment {
             for e in it.effects() {
-                g.add(e);
+                p.add(e);
             }
         }
-        g
+        for b in active_bonuses(&self.equipment) {
+            for &e in b.effects {
+                p.add(e);
+            }
+        }
+        for t in self.talents.talents(self.class) {
+            for &e in t.effects {
+                p.add(e);
+            }
+        }
+        p.cap();
+        self.perks = p;
+    }
+
+    /// Carattere con cui ragiona l'IA.
+    pub fn temper(&self) -> Temper {
+        self.temper.unwrap_or_else(|| Temper::of_class(self.class))
+    }
+
+    pub fn has_reflex(&self, r: Reflex) -> bool {
+        self.reflex == Some(r) && !(r.once() && self.reflex_spent)
     }
 
     /// Abilità utilizzabili ora: Colpo, innate della classe, e quelle della
@@ -169,6 +250,10 @@ impl Unit {
             if taught || self.mastered.contains(&a) {
                 v.push(a);
             }
+        }
+        if let Some(c) = self.second {
+            v.extend_from_slice(c.innate());
+            v.extend(c.learnable().iter().filter(|a| self.mastered.contains(a)));
         }
         v
     }
@@ -247,7 +332,7 @@ impl Unit {
         self.equipment.iter().any(|i| match i {
             I::Fixed(f) => matches!(f, ItemId::WardenPlate),
             I::Gen(g) => g.base().code == "cpi",
-            I::Use(_) => false,
+            I::Use(_) | I::Gem(_) => false,
         })
     }
 
@@ -305,9 +390,13 @@ impl Unit {
             self.xp -= XP_PER_LEVEL;
             self.level += 1;
             gained += 1;
-            let new = self
-                .people
-                .apply(stats_with(self.class, self.level, &self.equipment));
+            let new = self.people.apply(
+                stats_with(self.class, self.level, &self.equipment).plus(extra_stats(
+                    self.class,
+                    self.talents,
+                    &self.legacies,
+                )),
+            );
             self.hp += new.max_hp - self.stats.max_hp;
             self.mp += new.max_mp - self.stats.max_mp;
             self.stats = new;
@@ -321,10 +410,35 @@ pub fn stats_with(class: Class, level: i32, equipment: &[ItemRef]) -> Stats {
     let mut s = equipment
         .iter()
         .fold(class.stats_at(level), |acc, i| acc.plus(i.bonus()));
+    for b in active_bonuses(equipment) {
+        s = s.plus(b.stats);
+    }
     s.max_hp = s.max_hp.max(1);
     s.max_mp = s.max_mp.max(0);
     s.spd = s.spd.max(1);
     s.mov = s.mov.max(1);
     s.evade = s.evade.max(0);
     s
+}
+
+/// Statistiche dei talenti della classe e delle eredità.
+pub fn extra_stats(class: Class, talents: Picks, legacies: &[Class]) -> Stats {
+    let mut s = Stats::ZERO;
+    for t in talents.talents(class) {
+        s = s.plus(t.stats);
+    }
+    for &c in legacies {
+        s = s.plus(legacy(c));
+    }
+    s
+}
+
+fn full_stats(setup: &UnitSetup, level: i32, equipment: &[ItemRef]) -> Stats {
+    setup
+        .people
+        .apply(stats_with(setup.class, level, equipment).plus(extra_stats(
+            setup.class,
+            setup.talents,
+            &setup.legacies,
+        )))
 }

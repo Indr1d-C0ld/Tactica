@@ -16,7 +16,8 @@ Le classi senza cartella restano quelle generate da units.py.
 Le varianti dei popoli stanno in `pixellab/people/<popolo>/<classe>/pack/` e
 finiscono in `units_people.png`: una riga per classe x popolo x squadra
 (righe ((classe * 5 + popolo) * 2 + squadra), stessi 11 fotogrammi). Dove manca
-la variante si usa la classe umana.
+la variante si usa la classe umana. In coda ci sono le otto classi nuove,
+ricavate da quelle esistenti con `newclasses.py`.
 
   python3 tools/pixelart/pixellab_import.py     # scrive client/assets/override/units.png e units_people.png
 """
@@ -32,6 +33,7 @@ from PIL import Image
 sys.path.insert(0, str(Path(__file__).parent))
 
 import artkit  # noqa: E402
+import newclasses  # noqa: E402
 
 HERE = Path(__file__).parent
 SRC = HERE / "pixellab"
@@ -165,6 +167,13 @@ def people_sheet() -> tuple[Image.Image, int]:
             elif people != "human":
                 pack = SRC / cls / "pack"
             base = class_row(pack)
+            rows += [team_only(base, 0), team_only(base, 1)]
+    # Le classi nuove: stesso corpo della classe madre, mestiere diverso.
+    for cls in newclasses.NEW:
+        parent = newclasses.PARENT[cls]
+        for people in PEOPLE:
+            pack = SRC / parent / "pack" if people == "human" else SRC / "people" / people / parent / "pack"
+            base = newclasses.transform(cls, class_row(pack), people, artkit.KEY_TEAM)
             rows += [team_only(base, 0), team_only(base, 1)]
     out = Image.new("RGBA", (rows[0].width, CELL * len(rows)), (0, 0, 0, 0))
     for i, r in enumerate(rows):

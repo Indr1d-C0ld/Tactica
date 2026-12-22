@@ -13,6 +13,8 @@ pub enum Slot {
     Head,
     /// Borsa di battaglia: consumabili.
     Bag,
+    /// Gemme: si incastonano, non si indossano.
+    Gem,
 }
 
 impl Slot {
@@ -25,6 +27,7 @@ impl Slot {
             Slot::Accessory => "accessorio",
             Slot::Head => "copricapo",
             Slot::Bag => "borsa",
+            Slot::Gem => "gemma",
         }
     }
 
@@ -35,6 +38,7 @@ impl Slot {
             Slot::Accessory => "accessory",
             Slot::Head => "head",
             Slot::Bag => "bag",
+            Slot::Gem => "gem",
         }
     }
 }
@@ -526,7 +530,7 @@ impl std::fmt::Display for LoadoutError {
 /// Al massimo un oggetto per slot, tutti utilizzabili dalla classe.
 pub fn validate_loadout(class: Class, equipment: &[ItemRef]) -> Result<(), LoadoutError> {
     for (i, it) in equipment.iter().enumerate() {
-        if !it.usable_by(class) || it.slot() == Slot::Bag {
+        if !it.usable_by(class) || matches!(it.slot(), Slot::Bag | Slot::Gem) {
             return Err(LoadoutError::NotForClass(it.name()));
         }
         if equipment[..i].iter().any(|o| o.slot() == it.slot()) {
@@ -541,7 +545,7 @@ pub fn sanitize_loadout(class: Class, equipment: &[ItemRef]) -> Vec<ItemRef> {
     let mut out: Vec<ItemRef> = Vec::new();
     for &it in equipment {
         if it.usable_by(class)
-            && it.slot() != Slot::Bag
+            && !matches!(it.slot(), Slot::Bag | Slot::Gem)
             && !out.iter().any(|o| o.slot() == it.slot())
         {
             out.push(it);

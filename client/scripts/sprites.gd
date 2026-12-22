@@ -8,7 +8,12 @@ static var PEOPLE_TEX: Texture2D = _people_tex()
 const PEOPLE_ORDER := ["human", "sylvan", "stonekin", "winged", "undine"]
 const CELL := 32
 const CLASS_ORDER := ["vanguard", "scout", "arcanist", "mender", "runeblade", "warden",
-	"shadowblade", "dragoon", "bard", "alchemist", "geomancer", "summoner"]
+	"shadowblade", "dragoon", "bard", "alchemist", "geomancer", "summoner",
+	"ascetic", "necromancer", "chronomancer", "bladedancer", "berserker", "engineer", "stormcaller", "oracle"]
+## Nell'atlante classico (senza popoli) ci sono solo le prime dodici: le altre
+## prendono in prestito il corpo della classe da cui derivano.
+const STAND_IN := {"ascetic": "alchemist", "necromancer": "geomancer", "chronomancer": "summoner", "bladedancer": "runeblade",
+	"berserker": "warden", "engineer": "alchemist", "stormcaller": "arcanist", "oracle": "mender"}
 const HAIR_COUNT := 5
 const SKIN_COUNT := 3
 const FRAME := {"front_idle0": 0, "front_idle1": 1, "back_idle0": 2, "back_idle1": 3,
@@ -18,7 +23,7 @@ const FRAME := {"front_idle0": 0, "front_idle1": 1, "back_idle0": 2, "back_idle1
 
 ## Riga dell'atlante: classe, squadra e aspetto (capelli e carnagione derivati dal nome).
 static func row(cls: String, team: int, name: String) -> int:
-	var c := maxi(0, CLASS_ORDER.find(cls))
+	var c := maxi(0, CLASS_ORDER.find(STAND_IN.get(cls, cls)))
 	var hsh := absi(name.hash())
 	var hair := hsh % HAIR_COUNT
 	var skin := (hsh / HAIR_COUNT) % SKIN_COUNT

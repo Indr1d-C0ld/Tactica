@@ -11,8 +11,8 @@ var _wait := 0.0
 func _ready() -> void:
 	mouse_filter = MOUSE_FILTER_IGNORE
 	set_anchors_and_offsets_preset(PRESET_FULL_RECT)
-	var a := TacticaEngine.demo_party_json(0, 3)
-	var b := TacticaEngine.demo_party_json(1, 3)
+	var a := TacticaEngine.demo_party_json(0, 3, 5)
+	var b := TacticaEngine.demo_party_json(1, 3, 5)
 	var engine := TacticaEngine.new_local(randi(), a.substr(0, a.length() - 1) + "," + b.substr(1), 2)
 	var back := TextureRect.new()
 	back.mouse_filter = MOUSE_FILTER_IGNORE

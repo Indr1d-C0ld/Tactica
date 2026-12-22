@@ -107,7 +107,7 @@ async fn my_matches(
         .await?;
         let units: Vec<(Option<String>, String, i64, i64, bool, i64, i64, i64, i64)> =
             sqlx::query_as(
-                "SELECT r.name, u.class, u.level_start, u.level_end, u.survived, u.damage_dealt,
+                "SELECT COALESCE(u.name, r.name), u.class, u.level_start, u.level_end, u.survived, u.damage_dealt,
                     u.healing_done, u.kills, u.xp_gained
              FROM match_units u LEFT JOIN roster r ON r.id = u.roster_id
              WHERE u.match_id = ? AND u.account_id = ? ORDER BY u.unit",
@@ -245,7 +245,7 @@ async fn summary(
         i64,
     );
     let units: Vec<U> = sqlx::query_as(
-        "SELECT u.team, a.username, r.name, u.class, u.level_start, u.level_end, u.survived,
+        "SELECT u.team, a.username, COALESCE(u.name, r.name), u.class, u.level_start, u.level_end, u.survived,
                 u.damage_dealt, u.damage_taken, u.healing_done, u.kills, u.actions, u.misses,
                 u.violations, u.xp_gained
          FROM match_units u LEFT JOIN accounts a ON a.id = u.account_id LEFT JOIN roster r ON r.id = u.roster_id

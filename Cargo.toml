@@ -10,3 +10,11 @@ repository = "https://github.com/Indr1d-C0ld/tactica"
 
 [profile.release]
 debug = 1
+
+# Le regole girano molte volte nei test e nell'IA: ottimizzate anche in debug.
+[profile.dev.package.tactica-core]
+opt-level = 3
+
+# Il motore degli effetti disegna 30 fotogrammi al secondo.
+[profile.dev.package.tactica-godot]
+opt-level = 3

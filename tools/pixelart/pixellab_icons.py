@@ -186,13 +186,17 @@ def generate() -> None:
 
 def atlas() -> None:
     from PIL import Image
-    keys = [k for k in ICONS if (OUT / f"{k}.png").exists()]
-    cols = 8
+    # Prima quelle di PixelLab, poi quelle disegnate in casa (icons.py).
+    extra = HERE / "pixellab" / "icons_extra"
+    files = {k: OUT / f"{k}.png" for k in ICONS if (OUT / f"{k}.png").exists()}
+    files.update({p.stem: p for p in sorted(extra.glob("*.png")) if p.stem not in files})
+    keys = list(files)
+    cols = 16
     rows = (len(keys) + cols - 1) // cols
     sheet = Image.new("RGBA", (cols * 32, rows * 32), (0, 0, 0, 0))
     index = {}
     for i, k in enumerate(keys):
-        im = Image.open(OUT / f"{k}.png").convert("RGBA")
+        im = Image.open(files[k]).convert("RGBA")
         if im.size != (32, 32):
             im = im.resize((32, 32), Image.NEAREST)
         sheet.alpha_composite(im, ((i % cols) * 32, (i // cols) * 32))

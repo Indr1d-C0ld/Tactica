@@ -936,7 +936,7 @@ async fn tournament_cancel(
     if !matches!(status.as_str(), "signup" | "running") {
         return Err(ApiError::conflict("il torneo è già concluso o annullato"));
     }
-    let mut tx = s.db.begin().await?;
+    let mut tx = s.db.begin_with("BEGIN IMMEDIATE").await?;
     sqlx::query("UPDATE tournaments SET status = 'cancelled', updated_at = ? WHERE id = ?")
         .bind(now())
         .bind(id)
@@ -1054,7 +1054,7 @@ async fn tournament_winner(
             ));
         }
     }
-    let mut tx = s.db.begin().await?;
+    let mut tx = s.db.begin_with("BEGIN IMMEDIATE").await?;
     if !crate::tournaments::decide(&mut tx, id, round, slot, clan, "admin").await? {
         return Err(ApiError::conflict("incontro già deciso"));
     }

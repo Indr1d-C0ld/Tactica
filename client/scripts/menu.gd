@@ -8,6 +8,10 @@ const MAX_PARTY := 4
 const StatsView := preload("res://scripts/stats_view.gd")
 const AdminView := preload("res://scripts/admin_view.gd")
 const AchievementsView := preload("res://scripts/achievements_view.gd")
+const RosterView := preload("res://scripts/roster_view.gd")
+const MarketView := preload("res://scripts/market_view.gd")
+const WorkshopView := preload("res://scripts/workshop_view.gd")
+const Kit := preload("res://scripts/kit.gd")
 
 var main: Node
 var me: Dictionary = {}
@@ -15,9 +19,11 @@ var inventory: Dictionary = {}
 var _header: Label
 var _tabs: TabContainer
 var _play: VBoxContainer
-var _roster: VBoxContainer
-var _shop: VBoxContainer
-var _craft: VBoxContainer
+var _roster: RosterView
+var _market: MarketView
+var _craft: WorkshopView
+## Schede da ricostruire la prossima volta che si aprono (titolo -> vero).
+var _dirty := {}
 var _stats: VBoxContainer
 var _clan: VBoxContainer
 var _season: VBoxContainer
@@ -78,8 +84,9 @@ func _ready() -> void:
 	_tabs.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	root.add_child(_tabs)
 	_play = _tab("Gioca")
-	_roster = _tab("Roster")
-	_shop = _tab("Negozio")
+	_roster = _view(RosterView.new(), "Roster")
+	_market = _view(MarketView.new(), "Mercato")
+	_craft = _view(WorkshopView.new(), "Bottega")
 	_clan = _tab("Clan")
 	_season = _tab("Stagione")
 	_tourn = _tab("Tornei")
@@ -89,12 +96,12 @@ func _ready() -> void:
 	var ach := _tab("Traguardi")
 	_ach_view = AchievementsView.new()
 	ach.add_child(_ach_view)
-	_craft = _tab("Bottega")
-	# Cambio di scheda: suono e, per Negozio e Bottega, la musica della bottega.
+	# Cambio di scheda: suono e, per Mercato e Bottega, la musica della bottega.
 	_tabs.tab_changed.connect(func(i: int) -> void:
 		Sfx.play("ui_tab")
 		var title := _tabs.get_tab_title(i)
-		Sfx.music("shop" if title in ["Negozio", "Bottega"] else "menu"))
+		Sfx.music("shop" if title in ["Mercato", "Bottega"] else "menu")
+		_refresh_tab(title))
 	_status = UI.label("", 14, UI.MUTED)
 	root.add_child(_status)
 
@@ -113,6 +120,42 @@ func _tab(title: String) -> VBoxContainer:
 	s.name = title
 	_tabs.add_child(s)
 	return v
+
+
+## Scheda che si impagina da sola (colonne che scorrono per conto loro).
+func _view(v: Control, title: String) -> Control:
+	v.set("menu", self)
+	v.name = title
+	v.add_theme_constant_override("separation", 5)
+	_tabs.add_child(v)
+	return v
+
+
+## Apre una scheda per titolo e aspetta che sia pronta.
+func open_tab(title: String) -> void:
+	_dirty[title] = false  # il cambio di scheda non la rifaccia una seconda volta
+	for i in _tabs.get_tab_count():
+		if _tabs.get_tab_title(i) == title:
+			_tabs.current_tab = i
+	_dirty[title] = true
+	await _refresh_tab(title)
+
+
+func _refresh_tab(title: String) -> void:
+	if not bool(_dirty.get(title, false)):
+		return
+	_dirty[title] = false
+	match title:
+		"Gioca": _build_play()
+		"Roster": _roster.refresh()
+		"Mercato": await _market.refresh()
+		"Bottega": await _craft.refresh()
+		"Clan": await _build_clan()
+		"Stagione": await _build_season()
+		"Tornei": await _build_tournaments()
+		"Statistiche": await _stats_view.refresh()
+		"Traguardi": await _ach_view.refresh()
+		"Admin": await _admin_view.refresh()
 
 
 func _say(text: String, bad := false) -> void:
@@ -147,17 +190,51 @@ func _item_name(key: String) -> String:
 	return Items.name_of(key)
 
 
-func reload() -> void:
+## Unità, inventario, monete e posta; le altre schede si rifanno quando si aprono.
+func reload_goods() -> bool:
 	var r := await Net.get_json("/api/me")
 	if int(r.status) != 200:
 		_say(Net.error_text(r), true)
-		return
+		return false
 	me = r.data
 	var inv := await Net.get_json("/api/inventory")
 	inventory = inv.data if int(inv.status) == 200 else {"coins": 0, "items": []}
 	# Le schede dell'inventario includono gli oggetti generati.
 	for it in inventory.get("items", []):
 		Net.items[str(it["key"])] = it
+	for i in _tabs.get_tab_count():
+		_dirty[_tabs.get_tab_title(i)] = true
+	_dirty[_tabs.get_tab_title(_tabs.current_tab)] = false
+	_show_header()
+	return true
+
+
+func reload() -> void:
+	if not await reload_goods():
+		return
+	var notes: Array[String] = []
+	if bool(me.get("maintenance", false)):
+		notes.append("Server in manutenzione: le partite online sono sospese per qualche minuto.")
+	if str(me.get("motd", "")) != "":
+		notes.append(str(me["motd"]))
+	_notice.text = "\n".join(notes)
+	_notice.visible = not notes.is_empty()
+	if bool(me.get("is_admin", false)) and _admin_view == null:
+		var adm := _tab("Admin")
+		_admin_view = AdminView.new()
+		adm.add_child(_admin_view)
+		_dirty["Admin"] = true
+	if bool(me.get("in_match", false)):
+		# Una connessione nuova riprende il posto: il server risponde con la partita.
+		_say("Rientro nella partita in corso...")
+		Net.ws_close()
+		Net.ws_connect()
+	var now := _tabs.get_tab_title(_tabs.current_tab)
+	_dirty[now] = true
+	await _refresh_tab(now)
+
+
+func _show_header() -> void:
 	var tag := ""
 	if me.get("clan") != null:
 		tag = "[%s] " % me["clan"]["tag"]
@@ -167,31 +244,10 @@ func reload() -> void:
 	var srat := "—" if me["season"]["rating"] == null else str(int(me["season"]["rating"]))
 	_header.text = "%s%s%s · ELO %d · %s: %s · Monete %d" % [tag, me["username"], title, int(me["elo"]),
 		me["season"]["name"], srat, int(me["coins"])]
-	var notes: Array[String] = []
-	if bool(me.get("maintenance", false)):
-		notes.append("Server in manutenzione: le partite online sono sospese per qualche minuto.")
-	if str(me.get("motd", "")) != "":
-		notes.append(str(me["motd"]))
-	_notice.text = "\n".join(notes)
-	_notice.visible = not notes.is_empty()
+	for i in _tabs.get_tab_count():
+		if _tabs.get_child(i) == _market:
+			_tabs.set_tab_icon(i, preload("res://scripts/glyphs.gd").icon("mail") if int(me.get("mail", 0)) > 0 else null)
 	AchievementsView.toast(self, me.get("new_achievements", []))
-	if bool(me.get("is_admin", false)) and _admin_view == null:
-		var adm := _tab("Admin")
-		_admin_view = AdminView.new()
-		adm.add_child(_admin_view)
-	if bool(me.get("in_match", false)):
-		# Una connessione nuova riprende il posto: il server risponde con la partita.
-		_say("Rientro nella partita in corso...")
-		Net.ws_close()
-		Net.ws_connect()
-	_build_play()
-	_build_roster()
-	_build_shop()
-	await _build_clan()
-	await _build_season()
-	await _build_tournaments()
-	await _build_stats()
-	await _build_craft()
 
 
 ## Finestra dell'account: cambio della password e cancellazione dell'account.
@@ -263,28 +319,76 @@ func _build_play() -> void:
 	var roster: Array = me["roster"]
 	if roster.is_empty():
 		_play.add_child(UI.label("Il roster è vuoto: recluta qualcuno nella scheda Roster.", 0, UI.ACCENT))
+	var party := HFlowContainer.new()
+	party.add_theme_constant_override("h_separation", 4)
+	party.add_theme_constant_override("v_separation", 4)
 	for u in roster:
-		var id := int(u["id"])
-		var cb := CheckBox.new()
-		cb.text = "%s — %s Lv %d" % [u["name"], u["class_name"], int(u["level"])]
-		cb.button_pressed = _picked.has(id)
-		cb.toggled.connect(func(on: bool) -> void:
-			if on and _picked.size() >= MAX_PARTY:
-				cb.set_pressed_no_signal(false)
-				_say("Al massimo %d unità" % MAX_PARTY, true)
-				return
-			if on:
-				_picked[id] = true
-			else:
-				_picked.erase(id))
-		_play.add_child(cb)
+		party.add_child(_party_card(u))
+	_play.add_child(party)
 	var row := UI.hbox()
 	row.add_child(UI.button("Contro l'IA (PvE)", func() -> void: _queue("pve")))
 	row.add_child(UI.button("Classificata (PvP)", func() -> void: _queue("pvp")))
 	row.add_child(UI.button("Annulla coda", _cancel))
 	_play.add_child(row)
 	_play.add_child(HSeparator.new())
-	_play.add_child(UI.button("Schermaglia offline (squadre dimostrative)", func() -> void: main.start_local_battle()))
+	var local := UI.button("Schermaglia offline (squadre a caso)", func() -> void: main.start_local_battle())
+	local.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	_play.add_child(local)
+	var foes := UI.vbox(4)
+	_play.add_child(foes)
+	_build_nemeses(foes)
+
+
+## Un'unità da portare in battaglia: si accende e si spegne con un clic.
+func _party_card(u: Dictionary) -> Control:
+	var id := int(u["id"])
+	var b := UI.button("", func() -> void: pass)
+	b.toggle_mode = true
+	b.set_pressed_no_signal(_picked.has(id))
+	b.custom_minimum_size = Vector2(182, 44)
+	var row := UI.hbox(4)
+	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var s := Kit.sprite(str(u["class"]), str(u["people"]))
+	s.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	row.add_child(s)
+	var on: bool = _picked.has(id)
+	var t := Kit.rich("[color=%s]%s[/color]\n[color=#9395a2]%s · Lv %d[/color]" % ["#f2c75a" if on else "#fff", u["name"], u["class_name"], int(u["level"])], 0, true)
+	t.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	t.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	row.add_child(t)
+	b.add_child(row)
+	UI.full_rect(row)
+	row.offset_left = 5
+	b.toggled.connect(func(now: bool) -> void:
+		if now and _picked.size() >= MAX_PARTY:
+			b.set_pressed_no_signal(false)
+			_say("Al massimo %d unità" % MAX_PARTY, true)
+			return
+		if now:
+			_picked[id] = true
+		else:
+			_picked.erase(id)
+		t.text = t.text.replace("#fff" if now else "#f2c75a", "#f2c75a" if now else "#fff"))
+	return b
+
+
+## Avversari sopravvissuti che cercano la rivincita.
+func _build_nemeses(box: VBoxContainer) -> void:
+	var r := await Net.get_json("/api/nemeses")
+	if int(r.status) != 200 or not is_instance_valid(box):
+		return
+	box.add_child(HSeparator.new())
+	box.add_child(Kit.title("Conti in sospeso"))
+	if (r.data as Array).is_empty():
+		box.add_child(Kit.note("Un nemico che mette al tappeto le tue unità e se ne va vivo può diventare una nemesi: cresce, si ricorda di te e torna a cercarti."))
+	for n in r.data:
+		var row := UI.hbox(8)
+		row.add_child(Kit.sprite(str(n["class"]), str(n["people"]), 1))
+		var beaten: bool = n.get("beaten_at") != null
+		row.add_child(Kit.rich("[color=%s]%s[/color]  %s Lv %d · %s\n[color=#9395a2]%s Scontri vinti da te %d, da lui %d; tue unità abbattute %d.%s[/color]" % [
+			"#888" if beaten else "#ff7b6b", n["name"], n["class_name"], int(n["level"]), UI.hint(str(n["temper_text"]), str(n["temper"])), n["story"],
+			int(n["losses"]), int(n["wins"]), int(n["kills"]), " Sconfitto per sempre." if beaten else " Taglia: %s monete." % Kit.coins(int(n["bounty"]))], 0, true))
+		box.add_child(UI.panel(row, 2))
 
 
 func _queue(mode: String) -> void:
@@ -336,168 +440,6 @@ func _on_ws(msg: Dictionary, raw: String) -> void:
 
 # ------------------------------------------------------------------ roster
 
-func _build_roster() -> void:
-	UI.clear(_roster)
-	var rec := UI.hbox()
-	var name_edit := UI.line_edit("Nome della recluta")
-	var base := []
-	for c in Net.classes.values():
-		if bool(c["base"]):
-			base.append([c["name"], c["key"]])
-	var cls := UI.option(base)
-	var peoples: Array = JSON.parse_string(TacticaEngine.peoples_json())
-	var popts := []
-	for p in peoples:
-		popts.append([p["name"], p["key"]])
-	var ppl := UI.option(popts)
-	rec.add_child(name_edit)
-	rec.add_child(ppl)
-	rec.add_child(cls)
-	rec.add_child(UI.button("Recluta", func() -> void:
-		_recruit(name_edit.text.strip_edges(), str(cls.get_selected_metadata()), str(ppl.get_selected_metadata()))))
-	_roster.add_child(rec)
-	var traits := UI.label("", 12, UI.MUTED)
-	traits.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	var show_traits := func(_i: int = 0) -> void:
-		for p in peoples:
-			if p["key"] == ppl.get_selected_metadata():
-				traits.text = "%s: %s" % [p["name"], p["traits"]]
-	ppl.item_selected.connect(show_traits)
-	show_traits.call()
-	_roster.add_child(traits)
-	for u in me["roster"]:
-		_roster.add_child(_unit_panel(u))
-
-
-func _unit_panel(u: Dictionary) -> Control:
-	var id := int(u["id"])
-	var outer := UI.hbox(10)
-	var frame := PanelContainer.new()
-	frame.theme_type_variation = "SlotPanel"
-	frame.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
-	frame.add_child(Sprites.portrait(str(u["class"]), 0, str(u["name"]), 2, str(u.get("people", "human"))))
-	outer.add_child(frame)
-	var box := UI.vbox(4)
-	box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	outer.add_child(box)
-	box.add_child(UI.label("%s — %s %s  Lv %d  (EXP %d/100)" % [u["name"], u.get("people_name", ""), u["class_name"], int(u["level"]), int(u["xp"])], 17, UI.ACCENT))
-	var mv := UI.label("MOV %d · SALTO %d · %s" % [int(u.get("mov", 0)), int(u.get("jump", 0)), u.get("people_traits", "")], 12, UI.MUTED)
-	mv.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	box.add_child(mv)
-	var eq: Array[String] = []
-	for k in u["equipment"]:
-		eq.append(Items.bb_name(str(k)))
-	var eq_lbl := RichTextLabel.new()
-	eq_lbl.bbcode_enabled = true
-	eq_lbl.fit_content = true
-	eq_lbl.text = "Equipaggiamento: " + (", ".join(eq) if not eq.is_empty() else "nessuno")
-	eq_lbl.tooltip_text = "\n\n".join(Array(u["equipment"]).map(func(k: Variant) -> String:
-		return Items.plain(Items.describe(str(k), _ability_name))))
-	box.add_child(eq_lbl)
-	var icons := UI.hbox(6)
-	for k in u["equipment"]:
-		var ib := Items.icon_box(str(k))
-		ib.tooltip_text = Items.plain(Items.describe(str(k), _ability_name))
-		icons.add_child(ib)
-	box.add_child(icons)
-	var us: Array[String] = []
-	for k in u["usable"]:
-		us.append(_ability_name(str(k)))
-	box.add_child(UI.label("Abilità usabili: " + ", ".join(us), 0, UI.MUTED))
-	for a in u["abilities"]:
-		var state := "★ padroneggiata" if bool(a["mastered"]) else ("in addestramento" if bool(a["training"]) else "")
-		box.add_child(UI.label("   %s  %d/%d RP  %s" % [a["name"], int(a["rp"]), int(a["master_rp"]), state],
-			0, UI.GOOD if bool(a["mastered"]) else Color.WHITE))
-
-	# Equipaggiamento: un menu per slot con oggetti equipaggiati o in inventario adatti alla classe.
-	var row := UI.hbox()
-	var pickers: Array[OptionButton] = []
-	for slot in ["arma", "armatura", "copricapo", "accessorio"]:
-		var opts := [["(%s: nessuno)" % slot, ""]]
-		var sel := 0
-		var seen := {}
-		var candidates: Array = []
-		for k in u["equipment"]:
-			candidates.append(str(k))
-		for it in inventory.get("items", []):
-			candidates.append(str(it["key"]))
-		for k in candidates:
-			var info: Dictionary = Items.info(k)
-			if info.is_empty() or str(info["slot"]) != slot or seen.has(k):
-				continue
-			if not (str(u["class"]) in info["classes"]):
-				continue
-			seen[k] = true
-			var mark := {"common": "", "uncommon": "◆ ", "rare": "◆◆ ", "epic": "◆◆◆ ", "legendary": "★ "}
-			opts.append([str(mark.get(str(info.get("rarity", "common")), "")) + str(info["name"]), k])
-			if k in u["equipment"]:
-				sel = opts.size() - 1
-		var ob := UI.option(opts, sel)
-		pickers.append(ob)
-		row.add_child(ob)
-	row.add_child(UI.button("Equipaggia", func() -> void:
-		var keys: Array = []
-		for ob in pickers:
-			var k := str(ob.get_selected_metadata())
-			if k != "":
-				keys.append(k)
-		_equip(id, keys)))
-	box.add_child(row)
-
-	# Borsa di battaglia: due consumabili scelti dall'inventario.
-	var bag_row := UI.hbox()
-	bag_row.add_child(UI.label("Borsa:", 0, UI.MUTED))
-	var bag_pickers: Array[OptionButton] = []
-	var current_bag: Array = u.get("bag", [])
-	var stock := {}
-	for it in inventory.get("items", []):
-		if str(Items.info(str(it["key"])).get("slot_key", "")) == "bag":
-			stock[str(it["key"])] = int(it["qty"])
-	for k in current_bag:
-		stock[str(k)] = int(stock.get(str(k), 0)) + 1
-	var bag_size := 4 if str(u["class"]) == "alchemist" else 2
-	for slot in bag_size:
-		var opts := [["(vuoto)", ""]]
-		var sel := 0
-		for k in stock:
-			opts.append([Items.name_of(k), k])
-			if slot < current_bag.size() and str(current_bag[slot]) == k:
-				sel = opts.size() - 1
-		var ob := UI.option(opts, sel)
-		bag_pickers.append(ob)
-		bag_row.add_child(ob)
-	bag_row.add_child(UI.button("Prepara borsa", func() -> void:
-		var keys: Array = []
-		for ob in bag_pickers:
-			var k := str(ob.get_selected_metadata())
-			if k != "":
-				keys.append(k)
-		_set_bag(id, keys)))
-	box.add_child(bag_row)
-
-	var row2 := UI.hbox()
-	var cls_opts := []
-	var cur := 0
-	for k in u["unlocked_classes"]:
-		cls_opts.append([Net.classes.get(k, {}).get("name", k), k])
-		if k == u["class"]:
-			cur = cls_opts.size() - 1
-	var co := UI.option(cls_opts, cur)
-	row2.add_child(co)
-	row2.add_child(UI.button("Cambia classe", func() -> void: _change_class(id, str(co.get_selected_metadata()))))
-	row2.add_child(UI.button("Congeda", func() -> void: _dismiss(id)))
-	var locked: Array[String] = []
-	for c in Net.classes.values():
-		if not (c["key"] in u["unlocked_classes"]):
-			locked.append("%s (%s)" % [c["name"], c["requirement"]])
-	box.add_child(row2)
-	if not locked.is_empty():
-		var lk := UI.label("Da sbloccare: " + "; ".join(locked), 12, UI.MUTED)
-		lk.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		box.add_child(lk)
-	return UI.panel(outer, 10)
-
-
 func _result(r: Dictionary, ok_text: String, sound := "ui_confirm") -> bool:
 	if int(r.status) == 200:
 		Sfx.play(sound)
@@ -506,10 +448,6 @@ func _result(r: Dictionary, ok_text: String, sound := "ui_confirm") -> bool:
 		return true
 	_say(Net.error_text(r), true)
 	return false
-
-
-func _recruit(name: String, cls: String, people := "human") -> void:
-	await _result(await Net.post_json("/api/roster", {"name": name, "class": cls, "people": people}), "Recluta arruolata", "recruit")
 
 
 func _equip(id: int, keys: Array) -> void:
@@ -529,180 +467,196 @@ func _dismiss(id: int) -> void:
 	await _result(await Net.delete_json("/api/roster/%d" % id), "Unità congedata", "unequip")
 
 
-# ------------------------------------------------------------------ negozio
-
-func _bonus_text(b: Dictionary) -> String:
-	var names := {"atk": "ATK", "def": "DEF", "mag": "MAG", "res": "RES", "max_hp": "HP",
-		"max_mp": "MP", "spd": "VEL", "mov": "MOV", "evade": "SCHIV", "jump": "SALTO"}
-	var parts: Array[String] = []
-	for k in names:
-		var v := int(b.get(k, 0))
-		if v != 0:
-			parts.append("%s %+d" % [names[k], v])
-	return " ".join(parts)
-
-
-func _build_shop() -> void:
-	UI.clear(_shop)
-	_shop.add_child(UI.label("Monete: %d" % int(inventory.get("coins", 0)), 18, UI.ACCENT))
-	var grid := GridContainer.new()
-	grid.columns = 6
-	grid.add_theme_constant_override("h_separation", 12)
-	for h in ["", "Oggetto", "Slot", "Effetti", "Prezzo", ""]:
-		grid.add_child(UI.label(h, 0, UI.MUTED))
-	for it in Net.items.values():
-		if not bool(it["in_shop"]):
-			continue
-		var key := str(it["key"])
-		var fx := _bonus_text(it["bonus"])
-		if it["teaches"] != null:
-			fx += "  · insegna " + _ability_name(str(it["teaches"]))
-		var ic := TextureRect.new()
-		ic.texture = Items.icon(key)
-		ic.custom_minimum_size = Vector2(32, 32)
-		ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-		ic.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-		grid.add_child(ic)
-		grid.add_child(UI.label(str(it["name"])))
-		grid.add_child(UI.label(str(it["slot"])))
-		grid.add_child(UI.label(fx, 13))
-		grid.add_child(UI.label(str(int(it["price"]))))
-		grid.add_child(UI.button("Compra", func() -> void: _trade("buy", key)))
-	_shop.add_child(grid)
-	_shop.add_child(HSeparator.new())
-	_shop.add_child(UI.label("Inventario (oggetti non equipaggiati)", 16))
-	var sorted_inv: Array = inventory.get("items", []).duplicate()
-	var order := {"legendary": 0, "epic": 1, "rare": 2, "uncommon": 3, "common": 4}
-	sorted_inv.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
-		return int(order.get(str(a.get("rarity", "common")), 5)) < int(order.get(str(b.get("rarity", "common")), 5)))
-	for it in sorted_inv:
-		var key := str(it["key"])
-		var row := UI.hbox(12)
-		row.add_child(Items.icon_box(key))
-		var card := RichTextLabel.new()
-		card.bbcode_enabled = true
-		card.fit_content = true
-		card.custom_minimum_size = Vector2(600, 0)
-		card.text = Items.describe(key, _ability_name) + ("   ×%d" % int(it["qty"]) if int(it["qty"]) > 1 else "")
-		row.add_child(card)
-		var price := int(Items.info(key).get("price", 0)) / 2
-		row.add_child(UI.low(UI.button("Vendi (%d)" % price, func() -> void: _trade("sell", key))))
-		_shop.add_child(row)
-		_shop.add_child(HSeparator.new())
-
-
-func _trade(kind: String, key: String) -> void:
-	await _result(await Net.post_json("/api/shop/" + kind, {"item": key}),
-		"Acquistato" if kind == "buy" else "Venduto", "buy" if kind == "buy" else "sell")
-
-
-# ------------------------------------------------------------------ bottega (mestieri)
-
-func _build_craft() -> void:
-	UI.clear(_craft)
-	var r := await Net.get_json("/api/craft")
-	if int(r.status) != 200:
-		_craft.add_child(UI.label(Net.error_text(r), 0, UI.BAD))
-		return
-	var w: Dictionary = r.data
-	_craft.add_child(UI.label("Bottega — monete: %d" % int(w["coins"]), 18, UI.ACCENT))
-	var mats := UI.hbox(14)
-	for m in w["materials"]:
-		var box := UI.hbox(4)
-		var ic := TextureRect.new()
-		ic.texture = Items.icon("mat_" + str(m["key"]))
-		ic.custom_minimum_size = Vector2(32, 32)
-		ic.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-		ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-		ic.tooltip_text = str(m["name"])
-		box.add_child(ic)
-		box.add_child(UI.label("%d" % int(m["qty"])))
-		mats.add_child(box)
-	_craft.add_child(mats)
-	_craft.add_child(UI.label("Le erbe si ricevono a ogni partita; gli altri materiali smantellando gli oggetti.", 12, UI.MUTED))
-
-	_craft.add_child(HSeparator.new())
-	_craft.add_child(UI.label("Forgia: smantella, raffina (qualità +1) o incanta (rarità +1, un affisso in più)", 16))
-	for it in inventory.get("items", []):
-		var key := str(it["key"])
-		var row := UI.hbox(10)
-		row.add_child(Items.icon_box(key))
-		var name := RichTextLabel.new()
-		name.bbcode_enabled = true
-		name.fit_content = true
-		name.custom_minimum_size = Vector2(380, 0)
-		name.text = Items.bb_name(key) + ("  ×%d" % int(it["qty"]) if int(it["qty"]) > 1 else "")
-		row.add_child(name)
-		row.add_child(UI.low(UI.button("Smantella", func() -> void: _craft_op("salvage", key))))
-		if str(Items.info(key).get("slot_key", "")) != "bag":
-			row.add_child(UI.low(UI.button("Raffina", func() -> void: _craft_op("refine", key))))
-			row.add_child(UI.low(UI.button("Incanta", func() -> void: _craft_op("enchant", key))))
-		_craft.add_child(row)
-
-	_craft.add_child(HSeparator.new())
-	_craft.add_child(UI.label("Alchimia: ricette (qualità I-III)", 16))
-	for rec in w["recipes"]:
-		var code := str(rec["code"])
-		var row := UI.hbox(10)
-		var tiers: Array = rec["tiers"]
-		var first: Dictionary = tiers[0][0]
-		row.add_child(Items.icon_box(str(first["key"])))
-		var col := UI.vbox(2)
-		col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		col.add_child(UI.label(str(first["name"]).trim_suffix(" I"), 0, Items.color(str(first["rarity"]))))
-		var buttons := UI.hbox(6)
-		for t in tiers.size():
-			var cost: Dictionary = tiers[t][1]
-			var parts: Array[String] = []
-			for m in cost["materials"]:
-				parts.append("%d %s" % [int(m["qty"]), str(m["name"]).to_lower()])
-			var tier: int = t
-			var b := UI.button(["I", "II", "III"][t], func() -> void: _brew(code, tier))
-			b.tooltip_text = "%s, %d monete" % [", ".join(parts), int(cost["coins"])]
-			buttons.add_child(b)
-		col.add_child(buttons)
-		var c0: Dictionary = tiers[0][1]
-		var need: Array[String] = []
-		for m in c0["materials"]:
-			need.append("%d %s" % [int(m["qty"]), str(m["name"]).to_lower()])
-		col.add_child(UI.label("Qualità I: %s, %d monete (II e III: doppio e triplo)" % [", ".join(need), int(c0["coins"])], 12, UI.MUTED))
-		row.add_child(col)
-		_craft.add_child(row)
-
-
-func _craft_op(op: String, key: String) -> void:
-	var r := await Net.post_json("/api/craft/" + op, {"item": key})
-	if int(r.status) == 200:
-		Sfx.play({"salvage": "salvage", "refine": "forge", "enchant": "enchant"}.get(op, "ui_confirm"))
-		var made: Variant = r.data.get("item")
-		_say("Creato: " + str(made["name"]) if made != null else "Smantellato")
-		await reload()
-	else:
-		_say(Net.error_text(r), true)
-
-
-func _brew(code: String, tier: int) -> void:
-	var r := await Net.post_json("/api/craft/brew", {"recipe": code, "tier": tier})
-	if int(r.status) == 200:
-		Sfx.play("brew")
-		_say("Creato: " + str(r.data["item"]["name"]))
-		await reload()
-	else:
-		_say(Net.error_text(r), true)
-
-
-# ------------------------------------------------------------------ statistiche
-
-func _build_stats() -> void:
-	await _stats_view.refresh()
-	await _ach_view.refresh()
-	if _admin_view != null:
-		await _admin_view.refresh()
-
-
 # ------------------------------------------------------------------ automatico
 
+## `--mode=tour`: visita ogni pagina di roster, mercato e bottega, prova le
+## operazioni principali e fotografa il risultato.
+func _autoplay_tour() -> void:
+	var pause := func(t := 0.35) -> void: await get_tree().create_timer(t).timeout
+	await pause.call()
+	await main.shot("gioca")
+	await open_tab("Roster")
+	for p in RosterView.PAGES:
+		_roster._page = p[1]
+		_roster.refresh()
+		await pause.call()
+		await main.shot("roster_" + str(p[1]))
+	_roster._class = "runeblade"
+	_roster.refresh()
+	await pause.call(0.1)
+	await main.shot("roster_classe")
+	_roster._unit = 0
+	_roster.refresh()
+	await pause.call(0.1)
+	await main.shot("roster_recluta")
+	_roster._unit = -1
+	await open_tab("Bottega")
+	var gear: Array = _craft._items(["weapon", "armor", "head", "accessory"])
+	if not gear.is_empty():
+		_craft._item = str(gear[0]["key"])
+		await _craft._load_bench()
+		_craft._draw_page()
+		await pause.call()
+		await main.shot("bottega_banco")
+		for o in _craft._bench["ops"]:
+			if str(o["op"]) in ["temper", "polish"] and o.get("blocked") == null and bool(o["affordable"]):
+				await _craft._done(await Net.post_json("/api/craft/work", {"item": _craft._item, "op": o["op"], "arg": o["arg"]}), "forge", true)
+				break
+		await pause.call()
+		await main.shot("bottega_lavorato")
+	for p in WorkshopView.PAGES.slice(1):
+		_craft._last = []
+		_craft._page = p[1]
+		_craft._draw_page()
+		await pause.call(0.5)
+		await main.shot("bottega_" + str(p[1]))
+	await open_tab("Mercato")
+	for p in MarketView.PEOPLE_PAGES:
+		await _market.open("people", p[1])
+		if p[1] == "sell" and not inventory["items"].is_empty():
+			await _market._choose(str(_market._stock()[0]["key"]))
+		await pause.call()
+		await main.shot("mercato_" + str(p[1]))
+	await _market.open("merchants")
+	await pause.call()
+	await main.shot("mercato_mercanti")
+	var all: Array = (await Net.get_json("/api/merchants")).data
+	for m in all:
+		if int(m["away"]) == 0:
+			await _market._visit(str(m["key"]))
+			for st in _market._counter["stock"]:
+				if int(st["qty"]) > 0:
+					_market._deal = ["buy", int(st["index"])]
+			_market._draw_page()
+			await pause.call()
+			await main.shot("mercante_" + str(m["key"]))
+	await _market.open("shop")
+	_market._shop_key = "frost_rod"
+	_market._draw_page()
+	await pause.call()
+	await main.shot("mercato_emporio")
+	await _market.open("mail")
+	await pause.call()
+	await main.shot("mercato_posta")
+	for t in ["Traguardi", "Clan", "Tornei", "Stagione"]:
+		await open_tab(t)
+		await pause.call()
+		await main.shot(t.to_lower())
+	print("TOUR finito")
+	get_tree().quit()
+
+
+## `--mode=affari`: preme davvero i pulsanti di roster, bottega e mercato, uno
+## dopo l'altro, e scrive che cosa ha risposto il gioco.
+func _autoplay_deals() -> void:
+	var press := func(root: Node, text: String, nth := 0) -> void:
+		var found := root.find_children("*", "Button", true, false).filter(func(b: Button) -> bool:
+			return b.text.begins_with(text) and not b.disabled and b.is_visible_in_tree())
+		_status.text = ""
+		if found.size() <= nth:
+			print("AFFARI %s: pulsante assente" % text)
+			return
+		if (found[nth] as Button).toggle_mode:
+			(found[nth] as Button).button_pressed = true
+		(found[nth] as Button).pressed.emit()
+		await get_tree().create_timer(0.7).timeout
+		var told := _status.text
+		if told == "" and _tabs.get_current_tab_control() == _craft and not _craft._last.is_empty():
+			told = str(_craft._last[0])
+		print("AFFARI %s: %s" % [text, told if told != "" else "fatto"])
+	await open_tab("Roster")
+	_roster._page = "gear"
+	for slot in ["weapon", "armor", "head", "accessory", "bag"]:
+		_roster._pick_slot(slot)
+		for it in inventory["items"]:
+			var d := Items.info(str(it["key"]))
+			if str(d["slot_key"]) == slot and (slot == "bag" or str(_roster._u()["class"]) in d["classes"]):
+				_roster._item = str(it["key"])
+				_roster.refresh()
+				await press.call(_roster, "Tasca 1" if slot == "bag" else "Indossa")
+				break
+	_roster._page = "jobs"
+	_roster.refresh()
+	for job in [["talents", [1, 2, 0]], ["second", "mender"], ["second", ""]]:
+		var ok := await _result(await Net.put_json("/api/roster/%d/job" % _roster._unit, {job[0]: job[1]}), "Aggiornato", "mastery")
+		print("AFFARI mestiere %s: %s" % [job, ok])
+	_roster._class = "scout"
+	_roster.refresh()
+	await press.call(_roster, "Passa a questa classe")
+	await main.shot("affari_mestieri")
+	await open_tab("Bottega")
+	_craft._item = "leather"
+	await _craft._load_bench()
+	_craft._draw_page()
+	await main.shot("affari_banco")
+	for t in [["gems", "Fondi 3"], ["forge", "Forgia"], ["brew", "×5"]]:
+		_craft._page = t[0]
+		_craft._draw_page()
+		await get_tree().create_timer(0.4).timeout
+		await press.call(_craft, t[1], 1 if t[0] == "forge" else 0)
+	_craft._page = "transmute"
+	for rar in Items.RARITY_ORDER.slice(0, 4):
+		_craft._mix.clear()
+		for it in _craft._items(["weapon", "armor", "head", "accessory"]):
+			for i in int(it["qty"]):
+				if _craft._mix.size() < 3 and Items.info(str(it["key"])).get("kind") != null and str(Items.info(str(it["key"]))["rarity"]) == rar:
+					_craft._mix.append(str(it["key"]))
+		if _craft._mix.size() == 3:
+			break
+	_craft._draw_page()
+	await press.call(_craft, "Trasmuta", 1)
+	await main.shot("affari_trasmuta")
+	await open_tab("Mercato")
+	await _market.open("people", "sell")
+	await _market._choose(str(_market._stock()[0]["key"]))
+	await press.call(_market, "Pubblica l'annuncio")
+	await _market.open("people", "sell")
+	await _market._choose("m.metal")
+	await press.call(_market, "Pubblica l'annuncio")
+	await _market.open("people", "orders")
+	await press.call(_market, "Pubblica")
+	await main.shot("affari_miei")
+	await _market.open("people", "board")
+	await main.shot("affari_annunci")
+	await press.call(_market, "Offri")
+	await press.call(_market, "Compra")
+	var open_ones: Array = (await Net.get_json("/api/merchants")).data.filter(func(m: Dictionary) -> bool: return int(m["away"]) == 0)
+	await _market.open("merchants")
+	await _market._visit(str(open_ones[0]["key"]))
+	for st in _market._counter["stock"]:
+		if int(st["qty"]) > 0:
+			_market._deal = ["buy", int(st["index"])]
+	await _market._draw_page()
+	await press.call(_market, "Proponi")
+	print("AFFARI risposta: ", _market._counter.get("line", ""))
+	await main.shot("affari_trattativa")
+	await press.call(_market, "Compra")
+	print("AFFARI risposta: ", _market._counter.get("line", ""))
+	if not (_market._counter["offers"] as Array).is_empty():
+		_market._deal = ["sell", str(_market._counter["offers"][0]["good"]["key"])]
+		await _market._draw_page()
+		await press.call(_market, "Vendi")
+		print("AFFARI risposta: ", _market._counter.get("line", ""))
+	await _market.open("shop")
+	_market._shop_key = "c.pozione.0"
+	_market._draw_page()
+	await press.call(_market, "Compra a")
+	await press.call(_market, "Vendi a")
+	await _market.open("mail")
+	await get_tree().create_timer(0.4).timeout
+	await main.shot("affari_posta")
+	await press.call(_market, "Ritira tutto")
+	print("AFFARI finiti")
+	get_tree().quit()
+
+
 func _autoplay() -> void:
+	if str(main.opts.get("mode", "")) == "tour":
+		await _autoplay_tour()
+		return
+	if str(main.opts.get("mode", "")) == "affari":
+		await _autoplay_deals()
+		return
 	if (me["roster"] as Array).is_empty():
 		var i := 0
 		for c in ["vanguard", "scout", "arcanist", "mender"]:
@@ -728,10 +682,10 @@ func _autoplay() -> void:
 		await Net.post_json("/api/shop/buy", {"item": "c.bomba.0"})
 		await Net.put_json("/api/roster/%d/bag" % int(first["id"]), {"items": ["c.pozione.0", "c.bomba.0"]})
 		await reload()
-	for tab in [[1, "menu_roster"], [2, "menu_negozio"], [3, "menu_clan"], [4, "menu_stagione"], [5, "menu_tornei"], [6, "menu_statistiche"], [7, "menu_traguardi"], [8, "menu_bottega"]]:
-		_tabs.current_tab = tab[0]
+	for tab in ["Roster", "Mercato", "Bottega", "Clan", "Stagione", "Tornei", "Statistiche", "Traguardi"]:
+		await open_tab(tab)
 		await get_tree().create_timer(0.3).timeout
-		await main.shot(tab[1])
+		await main.shot("menu_" + str(tab).to_lower())
 	if str(main.opts.get("mode", "")) == "coop":
 		await _autoplay_coop_setup()
 		return
@@ -741,7 +695,7 @@ func _autoplay() -> void:
 	if str(main.opts.get("mode", "")) == "campaign":
 		main.show_world()
 		return
-	_tabs.current_tab = 0
+	await open_tab("Gioca")
 	var n := 0
 	for u in me["roster"]:
 		if n < MAX_PARTY:
@@ -759,11 +713,10 @@ func autoplay_stats_shots() -> void:
 	await get_tree().create_timer(0.4).timeout
 	await main.shot("account")
 	_dialog.queue_free()
-	_tabs.current_tab = 7
-	await _ach_view.refresh()
+	await open_tab("Traguardi")
 	await get_tree().create_timer(0.5).timeout
 	await main.shot("traguardi")
-	_tabs.current_tab = 6
+	await open_tab("Statistiche")
 	for s in StatsView.SECTIONS:
 		await _stats_view.show_section(s)
 		await get_tree().create_timer(0.4).timeout
@@ -774,7 +727,7 @@ func autoplay_stats_shots() -> void:
 		await get_tree().create_timer(0.4).timeout
 		await main.shot("statistiche_dettaglio")
 	if _admin_view != null:
-		_tabs.current_tab = _tabs.get_tab_count() - 1
+		await open_tab("Admin")
 		for s in AdminView.SECTIONS:
 			await _admin_view.show_section(s)
 			await get_tree().create_timer(0.4).timeout
@@ -997,7 +950,7 @@ func _autoplay_coop_setup() -> void:
 					break
 				await get_tree().create_timer(0.5).timeout
 		await reload()
-	_tabs.current_tab = 3
+	await open_tab("Clan")
 	if str(main.opts.get("role", "host")) == "host":
 		Net.ws_send({"type": "room_create", "difficulty": 1, "units": _picked_ids()})
 	else:
@@ -1141,7 +1094,7 @@ func _autoplay_war_setup() -> void:
 		main.finish(1, "guerra non avviata")
 		return
 	await reload()
-	_tabs.current_tab = 3
+	await open_tab("Clan")
 	Net.ws_send({"type": "war_join", "war": war_id, "units": _picked_ids()})
 
 

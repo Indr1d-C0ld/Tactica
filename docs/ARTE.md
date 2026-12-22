@@ -1,6 +1,6 @@
 # Grafica: specifiche per il pixel artist
 
-Tutta la grafica del gioco è originale. Lo schermo è di **960×540 pixel in 256 colori** ([palette.gpl](palette.gpl), per GIMP, Aseprite e Krita): un disegno nuovo può usare altri colori, ma a schermo ognuno diventa il più vicino della palette. Font, cornici, vegetazione, fondali e grafica di riserva sono generati da `tools/pixelart` (vedi il suo README); il terreno è dipinto da `client-ext/src/paint.rs`. Personaggi (anche per popolo), ritratti, icone, effetti e mappa del mondo sono fatti con [PixelLab](https://pixellab.ai): le immagini scaricate sono nel repository e il gioco non ha bisogno di PixelLab per funzionare. Questa pagina spiega anche come sostituire la grafica con altra disegnata a mano, senza toccare il codice del client.
+Tutta la grafica del gioco è originale. Lo schermo è di **960×540 pixel in 256 colori** ([palette.gpl](palette.gpl), per GIMP, Aseprite e Krita): un disegno nuovo può usare altri colori, ma a schermo ognuno diventa il più vicino della palette. Font, cornici, vegetazione, fondali e grafica di riserva sono generati da `tools/pixelart` (vedi il suo README); il terreno è dipinto da `client-ext/src/paint.rs`. Gli effetti degli incantesimi li disegna dal vivo `client-ext/src/fx.rs`. Personaggi delle prime dodici classi (anche per popolo), ritratti, parte delle icone e mappa del mondo sono fatti con [PixelLab](https://pixellab.ai): le immagini scaricate sono nel repository e il gioco non ha bisogno di PixelLab per funzionare. Questa pagina spiega anche come sostituire la grafica con altra disegnata a mano, senza toccare il codice del client.
 
 ## Grafica fatta con PixelLab
 
@@ -8,7 +8,7 @@ Secondo i termini di servizio di PixelLab (sezione 3.3), le immagini generate ap
 
 **Personaggi** (`tools/pixelart/pixellab/<classe>/pack/`):
 
-- un personaggio per classe, alto 32 pixel, in 8 direzioni;
+- un personaggio per ognuna delle prime dodici classi, alto 32 pixel, in 8 direzioni;
 - animazioni: camminata (fronte e retro), caduta e un'azione propria della classe (fendente, tiro con l'arco, incantesimo...);
 - il blu dei vestiti diventa il colore della squadra.
 
@@ -16,7 +16,7 @@ Secondo i termini di servizio di PixelLab (sezione 3.3), le immagini generate ap
 
 ![Popoli](img/popoli.png)
 
-`python3 tools/pixelart/pixellab_import.py` compone il foglio base e scrive `client/assets/override/units.png` (atlante classico) e `units_people.png`: una riga per classe × popolo × squadra, riga `(classe * 5 + popolo) * 2 + squadra`, 11 fotogrammi da 32. Il client usa quest'ultimo quando c'è. Per ogni classe usa:
+`python3 tools/pixelart/pixellab_import.py` compone il foglio base e scrive `client/assets/override/units.png` (atlante classico) e `units_people.png`: una riga per classe × popolo × squadra, riga `(classe * 5 + popolo) * 2 + squadra`, 11 fotogrammi da 32 (in tutto 352×6400). Il client usa quest'ultimo quando c'è. Per ogni classe usa:
 
 | Fotogrammi | Da dove |
 |---|---|
@@ -25,15 +25,19 @@ Secondo i termini di servizio di PixelLab (sezione 3.3), le immagini generate ap
 | azione, KO e camminata | da fotogrammi scelti delle animazioni |
 | colore della squadra | il blu saturo dei vestiti va nei colori chiave della squadra; l'acciaio, bluastro ma poco saturo, resta com'è |
 
-**Ritratti** (`tools/pixelart/pixellab/portraits/<popolo>_<classe>.png`): busti 64×64 con lo strumento Pro Flash, tutti nello stile del primo (quello dell'Avanguardia, passato come immagine di stile). Per ora ci sono i dodici ritratti umani; per gli altri popoli il gioco usa quello umano della classe. `python3 tools/pixelart/pixellab_portraits.py` scrive `client/assets/override/portraits.png`: una colonna per classe, riga `popolo * 2 + squadra`; per la squadra 1 il blu (vestiti e sfondo) ruota verso il rosso. Compaiono nella scheda dell'unità in battaglia e nel roster.
+**Le otto classi nuove** (Asceta, Negromante, Cronomante, Danzalame, Berserker, Artificiere, Tempestario, Oracolo) non hanno ancora disegni propri di PixelLab: `newclasses.py` le ricava dai personaggi esistenti, con tinte, accessori e armi nuove, per tutti i popoli e le animazioni. Quando arriveranno i disegni originali basterà mettere i loro pacchetti in `pixellab/<classe>/pack/`, come per le altre.
+
+**Ritratti** (`tools/pixelart/pixellab/portraits/<popolo>_<classe>.png`): busti 64×64 con lo strumento Pro Flash, tutti nello stile del primo (quello dell'Avanguardia, passato come immagine di stile). Ci sono i dodici ritratti umani; quelli delle classi nuove ne derivano, e per gli altri popoli il gioco usa quello umano della classe. `python3 tools/pixelart/pixellab_portraits.py` scrive `client/assets/override/portraits.png`: una colonna per classe, riga `popolo * 2 + squadra`; per la squadra 1 il blu (vestiti e sfondo) ruota verso il rosso. Compaiono nella scheda dell'unità in battaglia e nel roster.
 
 ![Ritratti](img/ritratti.png)
 
-**Effetti delle abilità** (`tools/pixelart/pixellab/vfx/`): fatti con il laboratorio degli effetti di PixelLab (`vfx_workbench`), che li disegna da parti regolabili senza consumare generazioni: arco della lama, stella d'impatto, esplosione di fuoco, schegge di ghiaccio, saetta, colonna di luce, croci di cura, frecce su e giù, bolle di veleno, energia che converge (risucchio) e la freccia in volo. `python3 tools/pixelart/pixellab_vfx.py` scrive `client/assets/override/vfx.png`: celle 64×64, 8 fotogrammi per riga, centrati sull'origine dell'effetto.
+**Effetti della versione precedente** (`tools/pixelart/pixellab/vfx/`), oggi non più usati dal client: fatti con il laboratorio degli effetti di PixelLab (`vfx_workbench`), che li disegna da parti regolabili senza consumare generazioni: arco della lama, stella d'impatto, esplosione di fuoco, schegge di ghiaccio, saetta, colonna di luce, croci di cura, frecce su e giù, bolle di veleno, energia che converge (risucchio) e la freccia in volo. `python3 tools/pixelart/pixellab_vfx.py` scrive `client/assets/override/vfx.png`: celle 64×64, 8 fotogrammi per riga, centrati sull'origine dell'effetto.
 
 **Freccia dell'unità attiva** (`tools/pixelart/pixellab/scene/`): dorata, 32×32, Pixflux. `python3 tools/pixelart/pixellab_scene.py` la installa in `client/assets/override/` in una copia di `terrain.png`.
 
-**Icone degli oggetti** (`tools/pixelart/pixellab/icons/`): una icona 32×32 per ognuna delle 37 basi, dei 16 leggendari e dei 32 consumabili (`use_<codice>`), per stivali e corno (oggetti del catalogo classico) e per il sacchetto del bottino a terra: 88 in tutto.
+**Icone degli oggetti:** 228, da 32×32, in un atlante a 16 colonne (`client/assets/items.png`, indice in `items.json`). Novantotto vengono da PixelLab (`tools/pixelart/pixellab/icons/`); le altre 130 (basi e leggendari nuovi, gemme nelle cinque purezze, essenze, catalizzatori, consumabili e pergamene) le disegna `icons.py` in `pixellab/icons_extra/`. `icons.py --check` elenca quelle che il gioco chiede e che mancano.
+
+![Icone](img/icone.png)
 
 ```bash
 PIXELLAB_TOKEN=... python3 tools/pixelart/pixellab_icons.py generate
@@ -101,6 +105,7 @@ Lo script scrive `client/assets/override/units.png`. Ho verificato che il foglio
 | `portraits.png` | ritratti 64×64: colonna = classe, riga = popolo * 2 + squadra |
 | `units_people.png` | 11 fotogrammi da 32 per riga, riga = (classe * 5 + popolo) * 2 + squadra |
 | `worldmap.png` | 960×544, pergamena della mappa del mondo; le tappe sono in coordinate 0..1 (`server/src/campaign.rs`) |
+| `items.png` + `items.json` | icone 32×32 su 16 colonne; il JSON dà la posizione di ogni chiave |
 | `ui/*.png` | cornici a 9 parti; i margini stanno in `FRAMES` in `client/scripts/main.gd` (non passano da `override/`) |
 | `fonts/tactica15.fnt` e `.png` | font dei testi, alto 15 pixel |
 | `fonts/tactica.fnt` e `.png` | font BMFont con cella di 11 pixel (righe 0-1 per gli accenti delle maiuscole, linea di base sotto la riga 8) |
@@ -110,6 +115,6 @@ Lo script scrive `client/assets/override/units.png`. Ho verificato che il foglio
 Musiche ed effetti sono sintetizzati in codice in `tools/audio/`:
 - **`fm.py`:** il motore. Operatori FM in stile OPL3, con forme d'onda del chip, feedback e inviluppi; strumenti orchestrali con coro e vibrato; percussioni sintetiche; riverbero a convoluzione;
 - **`music.py`:** sei brani e due fanfare, con melodie e arrangiamenti scritti nel codice. Esce in OGG Vorbis 32 kHz stereo, con loop senza giunture;
-- **`sfx.py`:** 66 effetti in WAV mono 32 kHz, con code tagliate sotto i -50 dB.
+- **`sfx.py`:** 108 effetti in WAV mono 32 kHz, con code tagliate sotto i -50 dB.
 
 Ogni file in `client/assets/audio/` si può sostituire con uno dallo stesso nome: `music_*.ogg` (o `.wav`) in loop, `jingle_*.ogg`, `sfx_*.wav`.

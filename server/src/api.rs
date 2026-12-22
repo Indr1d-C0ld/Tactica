@@ -6,6 +6,8 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use tactica_core::class::Class;
 use tactica_core::item::starter_kit;
+use tactica_core::persona;
+use tactica_core::rng::Rng;
 
 use crate::AppState;
 use crate::armory;
@@ -14,7 +16,7 @@ use crate::db::{self, MAX_ROSTER, RosterUnit, items_json, now};
 use crate::error::{ApiError, ApiResult};
 use crate::stats;
 use crate::ws;
-use crate::{clans, seasons, tournaments, wars};
+use crate::{clans, market, merchants, seasons, tournaments, wars};
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -36,9 +38,34 @@ pub fn routes() -> Router<AppState> {
         .route("/api/roster/{id}/bag", put(armory::set_bag))
         .route("/api/craft", get(crate::craft::view))
         .route("/api/craft/salvage", post(crate::craft::salvage))
-        .route("/api/craft/refine", post(crate::craft::refine))
-        .route("/api/craft/enchant", post(crate::craft::enchant))
+        .route("/api/craft/bench", get(crate::craft::bench))
+        .route("/api/craft/work", post(crate::craft::work))
+        .route("/api/craft/fuse", post(crate::craft::fuse))
+        .route("/api/craft/transmute", post(crate::craft::transmute))
+        .route("/api/craft/forge", post(crate::craft::forge))
         .route("/api/craft/brew", post(crate::craft::brew))
+        .route("/api/roster/{id}/job", put(crate::jobs::set_job))
+        .route("/api/nemeses", get(crate::nemesis::list))
+        .route("/api/market", get(market::board).post(market::sell))
+        .route("/api/market/mine", get(market::mine))
+        .route("/api/market/price", get(market::price_check))
+        .route("/api/market/{id}/buy", post(market::buy))
+        .route("/api/market/{id}/bid", post(market::bid))
+        .route("/api/market/{id}/cancel", post(market::cancel))
+        .route(
+            "/api/market/orders",
+            get(market::orders).post(market::order),
+        )
+        .route("/api/market/orders/{id}/fill", post(market::fill_order))
+        .route("/api/market/orders/{id}/cancel", post(market::cancel_order))
+        .route("/api/mail", get(market::mail))
+        .route("/api/mail/claim", post(market::claim))
+        .route("/api/merchants", get(merchants::list))
+        .route("/api/merchants/{key}", get(merchants::visit))
+        .route("/api/merchants/{key}/buy", post(merchants::buy))
+        .route("/api/merchants/{key}/sell", post(merchants::sell))
+        .route("/api/merchants/{key}/haggle", post(merchants::haggle))
+        .route("/api/merchants/{key}/contract", post(merchants::deliver))
         .route("/api/players/{name}", get(player))
         .route("/api/leaderboard", get(leaderboard))
         .route("/api/stats", get(global))
@@ -94,6 +121,8 @@ struct Me {
     /// Traguardi sbloccati e non ancora mostrati (POST /api/me/achievements/seen).
     new_achievements: Vec<crate::achievements::Unlocked>,
     achievements: i64,
+    /// Lettere da ritirare.
+    mail: i64,
 }
 
 #[derive(Serialize)]
@@ -109,7 +138,7 @@ struct MySeason {
 async fn me(State(s): State<AppState>, user: AuthUser) -> ApiResult<Json<Me>> {
     // Prima i traguardi: possono dare monete.
     let (new_achievements, achievements) = {
-        let mut tx = s.db.begin().await?;
+        let mut tx = s.db.begin_with("BEGIN IMMEDIATE").await?;
         crate::achievements::check(&mut tx, user.id).await?;
         let new = crate::achievements::unseen(&mut tx, user.id).await?;
         let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM achievements WHERE account_id = ?")
@@ -133,6 +162,7 @@ async fn me(State(s): State<AppState>, user: AuthUser) -> ApiResult<Json<Me>> {
     .bind(user.id)
     .fetch_optional(&mut *conn)
     .await?;
+    let mail = market::unread(&mut conn, user.id).await?;
     drop(conn);
     let in_match = s.live.lock().unwrap().contains_key(&user.id);
     let (motd, maintenance) = {
@@ -158,6 +188,7 @@ async fn me(State(s): State<AppState>, user: AuthUser) -> ApiResult<Json<Me>> {
         maintenance,
         new_achievements,
         achievements,
+        mail,
         username: user.username,
         elo,
         coins,
@@ -183,9 +214,9 @@ async fn recruit(
     user: AuthUser,
     Json(r): Json<Recruit>,
 ) -> ApiResult<Json<RosterUnit>> {
-    let name = r.name.trim().to_string();
-    if name.is_empty() || name.chars().count() > 16 || name.chars().any(char::is_control) {
-        return Err(ApiError::bad_request("nome: da 1 a 16 caratteri"));
+    let mut name = r.name.trim().to_string();
+    if name.chars().count() > 16 || name.chars().any(char::is_control) {
+        return Err(ApiError::bad_request("nome: al massimo 16 caratteri"));
     }
     let class =
         Class::from_key(&r.class).ok_or_else(|| ApiError::bad_request("classe sconosciuta"))?;
@@ -208,15 +239,26 @@ async fn recruit(
             "massimo {MAX_ROSTER} unità nel roster"
         )));
     }
+    // Ogni recluta ha il suo carattere e la sua storia.
+    let mut rng = Rng::new(crate::game::random_seed());
+    if name.is_empty() {
+        name = persona::given_name(&mut rng, people);
+    }
+    let temper = persona::Temper::roll(&mut rng, people, class);
     let id = sqlx::query(
-        "INSERT INTO roster (account_id, name, class, equipment, created_at, people) VALUES (?, ?, ?, ?, ?, ?)",
+        "INSERT INTO roster (account_id, name, class, equipment, created_at, people, temper, story)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(user.id)
     .bind(&name)
     .bind(class.key())
-    .bind(items_json(&starter_kit(class).map(tactica_core::gear::ItemRef::from)))
+    .bind(items_json(
+        &starter_kit(class).map(tactica_core::gear::ItemRef::from),
+    ))
     .bind(now())
     .bind(people.key())
+    .bind(temper.key())
+    .bind(persona::story(&mut rng))
     .execute(&s.db)
     .await?
     .last_insert_rowid();
@@ -235,7 +277,7 @@ async fn dismiss(State(s): State<AppState>, user: AuthUser, Path(id): Path<i64>)
         .await?
         .ok_or_else(|| ApiError::not_found("unità non trovata"))?;
     // L'equipaggiamento torna nell'inventario.
-    let mut tx = s.db.begin().await?;
+    let mut tx = s.db.begin_with("BEGIN IMMEDIATE").await?;
     for item in unit.items().into_iter().chain(unit.bag_items()) {
         db::add_item(&mut tx, user.id, item, 1).await?;
     }

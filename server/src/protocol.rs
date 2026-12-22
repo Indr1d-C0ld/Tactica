@@ -47,7 +47,7 @@ pub enum ClientMsg {
     Action { action: Action },
     /// Abbandona la partita (resa; in cooperativa le unità passano all'IA).
     Leave,
-    /// Apre una stanza di missione per il proprio clan (difficoltà 1-3).
+    /// Apre una stanza di missione per il proprio clan (difficoltà 1-5).
     RoomCreate { difficulty: u8, units: Vec<i64> },
     /// Entra in una stanza del proprio clan.
     RoomJoin { room: u64, units: Vec<i64> },
@@ -110,6 +110,16 @@ pub struct Reward {
     pub xp: i64,
     /// Punti risonanza guadagnati dalle abilità in addestramento.
     pub rp: Vec<RpGain>,
+    /// Maestria nella classe giocata.
+    #[serde(default)]
+    pub job: Option<crate::jobs::JobGain>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Pile {
+    pub key: String,
+    pub name: String,
+    pub qty: i64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -152,6 +162,9 @@ pub enum ServerMsg {
         mission: Option<MissionInfo>,
         #[serde(default)]
         war: Option<WarInfo>,
+        /// Una vecchia conoscenza è in campo.
+        #[serde(default)]
+        nemesis: Option<crate::nemesis::Presence>,
         snapshot: Snapshot,
     },
     /// Stato dello schieramento di guerra (`None`: non sei schierato).
@@ -189,5 +202,11 @@ pub enum ServerMsg {
         /// Punti guadagnati per il proprio clan.
         clan_points: i64,
         rewards: Vec<Reward>,
+        /// Materiali raccolti.
+        #[serde(default)]
+        materials: Vec<Pile>,
+        /// Fatti da raccontare (nemesi nate, sconfitte, scappate).
+        #[serde(default)]
+        news: Vec<String>,
     },
 }

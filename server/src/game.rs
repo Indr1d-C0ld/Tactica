@@ -11,14 +11,18 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tactica_core::presets;
-use tactica_core::{Action, Battle, BattleSetup, Event, LootRules, Objective, UnitSetup, ai};
+use tactica_core::omen::Omen;
+use tactica_core::rng::Rng;
+use tactica_core::{
+    Action, Battle, BattleSetup, Dir, Event, LootRules, Objective, UnitSetup, ai, presets,
+};
 use tokio::sync::mpsc;
 use tokio::time::{Instant, sleep, timeout_at};
 
 use crate::AppState;
 use crate::db::now;
 use crate::lobby::{ConnTx, Entrant, ToConn};
+use crate::nemesis::{self, Presence};
 use crate::protocol::{Mode, ServerMsg};
 use crate::stats;
 use crate::wars::{self, WarInfo};
@@ -97,16 +101,47 @@ pub const LOOT_PVP: i32 = 35;
 pub const LOOT_COOP: i32 = 55;
 pub const LOOT_CAMPAIGN: i32 = 50;
 pub const LOOT_WAR: i32 = 40;
-const AI_NAMES: [&str; 4] = ["Sentinella", "Predone", "Veggente", "Eremita"];
-
 pub fn random_seed() -> u64 {
     let mut b = [0u8; 8];
     getrandom::fill(&mut b).expect("sorgente casuale del sistema");
     u64::from_le_bytes(b)
 }
 
-/// PvE (umano contro IA che lo rispecchia) o PvP (due umani).
+/// Condizioni della battaglia, dal seed.
+fn omen_for(seed: u64) -> Option<Omen> {
+    Omen::roll(&mut Rng::new(seed ^ 0x6f6d_656e))
+}
+
+/// Banda dell'IA all'altezza della squadra di un giocatore: stesso numero e
+/// stessi livelli, personaggi, classi ed equipaggiamento generati.
+fn rivals(rng: &mut Rng, team: u8, units: &[crate::db::RosterUnit]) -> Vec<UnitSetup> {
+    use tactica_core::class::Class;
+    let worn: Vec<i32> = units
+        .iter()
+        .flat_map(|u| u.items())
+        .map(|i| i.rarity() as i32)
+        .collect();
+    let avg = units.iter().map(|u| u.level).sum::<i64>() / units.len().max(1) as i64;
+    // Rarità media dell'equipaggiamento (0-5) → spinta 0-20.
+    let power = 4 * worn.iter().sum::<i32>() / (units.len().max(1) as i32 * 3);
+    // All'inizio si incontrano solo le classi semplici.
+    let pool: &[Class] = if avg >= 4 {
+        &Class::ALL
+    } else {
+        &Class::ALL[..4]
+    };
+    units
+        .iter()
+        .map(|u| {
+            let c = pool[rng.below(pool.len() as u32) as usize];
+            presets::foe(rng, team, c, u.level as i32, power.min(16))
+        })
+        .collect()
+}
+
+/// PvE (umano contro una banda dell'IA) o PvP (due umani).
 pub fn start_match(state: AppState, mode: Mode, seats: [Seat; 2]) {
+    let seed = random_seed();
     let mut units = Vec::new();
     let mut roster_ids = Vec::new();
     let mut players = Vec::new();
@@ -123,10 +158,7 @@ pub fn start_match(state: AppState, mode: Mode, seats: [Seat; 2]) {
                 let Seat::Human(other) = &seats[1 - team as usize] else {
                     panic!("almeno un umano");
                 };
-                for (i, r) in other.units.iter().enumerate() {
-                    let mut u = r.to_setup(team);
-                    u.name = AI_NAMES[i % AI_NAMES.len()].to_string();
-                    u.xp = 0;
+                for u in rivals(&mut Rng::new(seed ^ 0x7269_7661), team, &other.units) {
                     units.push(u);
                     roster_ids.push(None);
                 }
@@ -162,12 +194,13 @@ pub fn start_match(state: AppState, mode: Mode, seats: [Seat; 2]) {
         }
     };
     let setup = BattleSetup {
-        seed: random_seed(),
+        seed,
         map: None,
         units,
         statutes: STATUTES_PER_BATTLE,
         objective: Objective::Rout,
         loot,
+        omen: omen_for(seed),
     };
     launch(state, mode, setup, players, roster_ids, None, None);
 }
@@ -229,6 +262,7 @@ pub fn start_mission(state: AppState, members: Vec<Entrant>, difficulty: u8) {
         statutes: mission.statutes,
         objective,
         loot,
+        omen: mission.omen,
     };
     launch(
         state,
@@ -245,7 +279,6 @@ pub fn start_mission(state: AppState, members: Vec<Entrant>, difficulty: u8) {
 /// seed, nel bioma della regione e con livelli crescenti lungo la storia.
 pub fn start_campaign(state: AppState, entrant: Entrant, key: &str) {
     use tactica_core::MapParams;
-    use tactica_core::rng::Rng;
     let Some((r, i)) = crate::campaign::find(key) else {
         return;
     };
@@ -264,14 +297,19 @@ pub fn start_campaign(state: AppState, entrant: Entrant, key: &str) {
     if def.tutorial {
         enemies.truncate(2);
     }
-    let base = (avg + def.level_bonus).clamp(1, tactica_core::class::MAX_LEVEL);
-    for (k, e) in enemies.iter_mut().enumerate() {
-        e.level = base;
-        e.xp = 0;
-        if def.champion && k == 0 {
-            e.name = def.name.to_string();
-            e.level = (base + 3).min(tactica_core::class::MAX_LEVEL);
-        }
+    // I livelli relativi della missione (orde, duellanti) restano; la storia
+    // decide quello di riferimento.
+    let max = tactica_core::class::MAX_LEVEL;
+    let shift = avg + def.level_bonus - mission.level;
+    for e in &mut enemies {
+        e.elite = false;
+        e.level = (e.level + shift).clamp(1, max);
+    }
+    if def.champion {
+        let mut rng = Rng::new(seed ^ 0x626f_7373);
+        let class = enemies[0].class;
+        enemies[0] = presets::elite(&mut rng, 1, class, (avg + def.level_bonus + 1).min(max));
+        enemies[0].name = def.name.to_string();
     }
     let enemy_start = allies.len();
     let objective = if def.champion {
@@ -318,6 +356,7 @@ pub fn start_campaign(state: AppState, entrant: Entrant, key: &str) {
         statutes: if def.tutorial { 1 } else { mission.statutes },
         objective,
         loot,
+        omen: mission.omen.filter(|_| !def.tutorial),
     };
     launch(
         state,
@@ -352,8 +391,9 @@ pub fn start_war(state: AppState, info: WarInfo, sides: [Vec<Entrant>; 2]) {
             });
         }
     }
+    let seed = random_seed();
     let setup = BattleSetup {
-        seed: random_seed(),
+        seed,
         map: None,
         units,
         statutes: STATUTES_PER_BATTLE,
@@ -363,6 +403,7 @@ pub fn start_war(state: AppState, info: WarInfo, sides: [Vec<Entrant>; 2]) {
             boost: [2, 2],
             champion: None,
         },
+        omen: omen_for(seed),
     };
     let db = state.db.clone();
     let war_id = info.id;
@@ -432,18 +473,58 @@ fn update(players: &[Player], b: &Battle, events: Vec<Event>) {
     }
 }
 
-/// L'IA completa il turno corrente.
+/// L'IA completa il turno corrente. Un piano può fermarsi dopo il colpo per
+/// guardare com'è andata: si chiede il resto finché il turno non passa.
 fn ai_turn(b: &mut Battle, actions: &mut Vec<Action>) -> Vec<Event> {
     let turn = b.turn();
     let mut events = Vec::new();
-    for a in ai::plan_turn(b) {
-        if b.is_over() || b.turn() != turn {
-            break;
+    for _ in 0..4 {
+        for a in ai::plan_turn(b) {
+            if b.is_over() || b.turn() != turn {
+                return events;
+            }
+            events.extend(b.apply(a).expect("azione IA non valida"));
+            actions.push(a);
         }
-        events.extend(b.apply(a).expect("azione IA non valida"));
+    }
+    if !b.is_over() && b.turn() == turn {
+        let a = Action::EndTurn(Dir::S);
+        events.extend(b.apply(a).expect("fine turno"));
         actions.push(a);
     }
     events
+}
+
+/// Nelle battaglie contro l'IA una nemesi può prendere il posto dell'ultimo
+/// nemico (mai del campione da abbattere, mai nel tutorial).
+async fn invite_nemesis(
+    state: &AppState,
+    mode: Mode,
+    players: &[Player],
+    setup: &mut BattleSetup,
+    mission: Option<&MissionInfo>,
+    dice: &mut Rng,
+) -> Option<Presence> {
+    let against_ai = matches!(mode, Mode::Pve | Mode::Coop | Mode::Campaign);
+    if !against_ai || mission.is_some_and(|m| m.tutorial) {
+        return None;
+    }
+    let slot = setup.units.iter().rposition(|u| u.team == 1)?;
+    if setup.objective == Objective::Champion(slot as u32) {
+        return None;
+    }
+    let accounts: Vec<i64> = players
+        .iter()
+        .filter_map(Player::human)
+        .map(|e| e.account_id)
+        .collect();
+    match nemesis::join(&state.db, &accounts, &mut setup.units, slot, dice).await {
+        Ok(p) => p,
+        Err(e) => {
+            tracing::error!("nemesi: {e}");
+            None
+        }
+    }
 }
 
 fn owner_of(players: &[Player], unit: usize) -> usize {
@@ -458,13 +539,23 @@ async fn run(
     state: AppState,
     mode: Mode,
     mut players: Vec<Player>,
-    setup: BattleSetup,
+    mut setup: BattleSetup,
     roster_ids: Vec<Option<i64>>,
     mission: Option<MissionInfo>,
     war: Option<WarInfo>,
     mut rx: mpsc::Receiver<MatchInput>,
 ) {
     let started = now();
+    let mut dice = Rng::new(random_seed());
+    let nemesis = invite_nemesis(
+        &state,
+        mode,
+        &players,
+        &mut setup,
+        mission.as_ref(),
+        &mut dice,
+    )
+    .await;
     let (mut battle, first) = Battle::new(&setup);
     let mut actions: Vec<Action> = Vec::new();
     let turn_time = Duration::from_secs(state.config.turn_secs);
@@ -474,6 +565,7 @@ async fn run(
         mode,
         mission,
         war,
+        nemesis,
         live: state.live.clone(),
     };
     for seat in 0..players.len() {
@@ -568,6 +660,7 @@ async fn run(
         state.config.season_days,
         table.mission.as_ref(),
         table.war.as_ref(),
+        table.nemesis.as_ref(),
         {
             let st = state.settings.read().unwrap();
             stats::Rewards {
@@ -613,6 +706,16 @@ async fn run(
                             })
                             .collect(),
                         rewards: o.rewards.clone(),
+                        materials: o
+                            .materials
+                            .iter()
+                            .map(|(m, n)| crate::protocol::Pile {
+                                key: m.key().to_string(),
+                                name: m.name().to_string(),
+                                qty: *n as i64,
+                            })
+                            .collect(),
+                        news: o.news.clone(),
                     });
                 }
             }
@@ -644,6 +747,7 @@ struct Table {
     mode: Mode,
     mission: Option<MissionInfo>,
     war: Option<WarInfo>,
+    nemesis: Option<Presence>,
     live: LiveSeats,
 }
 
@@ -673,6 +777,7 @@ impl Table {
             mine: p.units.clone(),
             mission: self.mission.clone(),
             war: self.war.clone(),
+            nemesis: self.nemesis.clone(),
             snapshot: battle.snapshot(),
         });
     }

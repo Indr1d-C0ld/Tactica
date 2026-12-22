@@ -6,13 +6,21 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, S
 use sqlx::{FromRow, SqliteConnection, SqlitePool};
 use tactica_core::ability::AbilityId;
 use tactica_core::class::Class;
+use tactica_core::class::Stats;
 use tactica_core::gear::ItemRef;
+use tactica_core::job::{self, Picks, Reflex};
+use tactica_core::persona::{self, Temper};
 use tactica_core::progression;
+use tactica_core::rng::Rng;
 use tactica_core::unit::Unit;
-use tactica_core::{Dir, Pos, UnitSetup};
+use tactica_core::{Dir, Pos, UnitSetup, sets};
 
-pub const MAX_ROSTER: i64 = 8;
+pub const MAX_ROSTER: i64 = 12;
 
+/// Le transazioni si aprono con `begin_with("BEGIN IMMEDIATE")`: il blocco di
+/// scrittura si prende subito. Con un `BEGIN` semplice una lettura seguita da
+/// una scrittura fallisce ("database is locked", 517) se nel mezzo ha scritto
+/// qualcun altro, e SQLite in quel caso non aspetta.
 pub async fn connect(url: &str) -> anyhow::Result<SqlitePool> {
     let opts = SqliteConnectOptions::from_str(url)?
         .create_if_missing(true)
@@ -67,6 +75,49 @@ struct RosterRow {
     equipment: String,
     bag: String,
     people: String,
+    second: Option<String>,
+    reflex: Option<String>,
+    temper: Option<String>,
+    story: String,
+}
+
+/// Maestria di un'unità in una classe.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct JobProgress {
+    pub class: &'static str,
+    pub name: &'static str,
+    pub points: i64,
+    pub rank: i32,
+    /// Punti totali per il prossimo grado (`None` al massimo).
+    pub next_at: Option<i32>,
+    /// Talenti scelti: per livello, 0 = nessuno, 1 o 2 = strada.
+    pub talents: [u8; 3],
+}
+
+/// Un nome con la sua spiegazione.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct Named {
+    pub key: &'static str,
+    pub name: &'static str,
+    pub desc: &'static str,
+}
+
+impl Named {
+    pub fn reflex(r: Reflex) -> Named {
+        Named {
+            key: r.key(),
+            name: r.name(),
+            desc: r.describe(),
+        }
+    }
+
+    pub fn temper(t: Temper) -> Named {
+        Named {
+            key: t.key(),
+            name: t.name(),
+            desc: t.describe(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -106,6 +157,20 @@ pub struct RosterUnit {
     pub abilities: Vec<AbilityProgress>,
     /// Classi a cui l'unità può passare.
     pub unlocked_classes: Vec<&'static str>,
+    /// Maestria nelle classi già giocate (e in quella attuale).
+    pub jobs: Vec<JobProgress>,
+    /// Seconda scuola scelta (chiave di classe).
+    pub second: Option<&'static str>,
+    pub reflex: Option<Named>,
+    /// Scelte possibili adesso.
+    pub seconds: Vec<&'static str>,
+    pub reflexes: Vec<Named>,
+    pub temper: Named,
+    pub story: String,
+    /// Statistiche complete (classe, popolo, oggetti, talenti, eredità).
+    pub stats: Stats,
+    /// Completi indossati: "Nome 2/4: premio".
+    pub sets: Vec<String>,
 }
 
 impl RosterUnit {
@@ -146,8 +211,72 @@ impl RosterUnit {
             mastered: self.mastered(),
             bag: self.bag_items(),
             people: tactica_core::people::People::from_key(self.people).unwrap_or_default(),
+            second: self.second.and_then(Class::from_key),
+            reflex: self.reflex.as_ref().and_then(|r| Reflex::from_key(r.key)),
+            talents: self.talents(),
+            legacies: self.legacies(),
+            temper: Temper::from_key(self.temper.key),
+            elite: false,
         }
     }
+
+    /// Talenti scelti nella classe attuale.
+    pub fn talents(&self) -> Picks {
+        self.jobs
+            .iter()
+            .find(|j| j.class == self.class)
+            .map_or(Picks::default(), |j| Picks(j.talents))
+    }
+
+    /// Classi portate al grado massimo.
+    pub fn legacies(&self) -> Vec<Class> {
+        self.jobs
+            .iter()
+            .filter(|j| j.rank >= job::MAX_RANK)
+            .filter_map(|j| Class::from_key(j.class))
+            .collect()
+    }
+
+    pub fn rank_in(&self, class: Class) -> i32 {
+        self.jobs
+            .iter()
+            .find(|j| j.class == class.key())
+            .map_or(1, |j| j.rank)
+    }
+}
+
+/// `"1.2.0"` ↔ scelte dei talenti.
+pub fn parse_picks(s: &str) -> Picks {
+    let mut p = Picks::default();
+    for (slot, v) in p.0.iter_mut().zip(s.split('.')) {
+        *slot = v.parse().unwrap_or(0);
+    }
+    p
+}
+
+pub fn picks_text(p: Picks) -> String {
+    format!("{}.{}.{}", p.0[0], p.0[1], p.0[2])
+}
+
+/// Righe leggibili dei completi indossati.
+pub fn set_lines(equipment: &[ItemRef]) -> Vec<String> {
+    sets::worn(equipment)
+        .into_iter()
+        .map(|(s, n)| {
+            let prizes: Vec<String> = s
+                .bonus
+                .iter()
+                .take(n.saturating_sub(1))
+                .map(sets::Bonus::describe)
+                .collect();
+            let total = s.bonus.len() + 1;
+            if prizes.is_empty() {
+                format!("{} {n}/{total}", s.name)
+            } else {
+                format!("{} {n}/{total}: {}", s.name, prizes.join("; "))
+            }
+        })
+        .collect()
 }
 
 pub fn parse_items(json: &str) -> Vec<ItemRef> {
@@ -166,7 +295,11 @@ fn people_of(key: &str) -> tactica_core::people::People {
     tactica_core::people::People::from_key(key).unwrap_or_default()
 }
 
-fn build_unit(row: RosterRow, progress: &[(i64, String, i64, bool)]) -> RosterUnit {
+fn build_unit(
+    row: RosterRow,
+    progress: &[(i64, String, i64, bool)],
+    points: &[(i64, String, i64, String)],
+) -> RosterUnit {
     let class = Class::from_key(&row.class).unwrap_or(Class::Vanguard);
     let equipment = parse_items(&row.equipment);
     let mine: Vec<(AbilityId, i64, bool)> = progress
@@ -196,48 +329,105 @@ fn build_unit(row: RosterRow, progress: &[(i64, String, i64, bool)]) -> RosterUn
         });
     }
 
-    let level = row.level as i32;
-    let setup = UnitSetup {
-        name: row.name.clone(),
-        team: 0,
-        class,
-        level,
-        xp: 0,
-        equipment: equipment.clone(),
-        mastered: mastered.clone(),
-        bag: Vec::new(),
-        people: people_of(&row.people),
+    let mut jobs: Vec<JobProgress> = Vec::new();
+    for c in Class::ALL {
+        let rec = points.iter().find(|p| p.0 == row.id && p.1 == c.key());
+        if rec.is_none() && c != class {
+            continue;
+        }
+        let pts = rec.map_or(0, |r| r.2);
+        let rank = job::rank_of(pts as i32);
+        jobs.push(JobProgress {
+            class: c.key(),
+            name: c.name(),
+            points: pts,
+            rank,
+            next_at: job::next_rank_at(pts as i32),
+            talents: rec.map_or([0; 3], |r| parse_picks(&r.3).allowed(rank).0),
+        });
+    }
+    let taught = |need: i32| -> Vec<Class> {
+        jobs.iter()
+            .filter(|j| j.rank >= need)
+            .filter_map(|j| Class::from_key(j.class))
+            .collect()
     };
-    let probe = Unit::new(0, &setup, Pos::new(0, 0), Dir::E);
-    let usable = probe.abilities().iter().map(|a| a.key()).collect();
+    let seconds: Vec<&'static str> = taught(job::SECOND_SCHOOL_RANK)
+        .into_iter()
+        .filter(|&c| c != class)
+        .map(Class::key)
+        .collect();
+    let reflexes: Vec<Reflex> = taught(job::REFLEX_RANK)
+        .into_iter()
+        .map(Reflex::of)
+        .collect();
+    let second = row
+        .second
+        .as_deref()
+        .and_then(|k| seconds.iter().copied().find(|s| *s == k));
+    let reflex = row
+        .reflex
+        .as_deref()
+        .and_then(Reflex::from_key)
+        .filter(|r| reflexes.contains(r));
+
+    let level = row.level as i32;
     let people = people_of(&row.people);
-    RosterUnit {
+    // Le unità più vecchie non hanno ancora un carattere: lo ricavano dal loro id.
+    let mut born = Rng::new(row.id as u64 ^ 0x7465_6d70);
+    let temper = row
+        .temper
+        .as_deref()
+        .and_then(Temper::from_key)
+        .unwrap_or_else(|| Temper::roll(&mut born, people, class));
+    let story = if row.story.is_empty() {
+        persona::story(&mut born)
+    } else {
+        row.story
+    };
+    let mut unit = RosterUnit {
         id: row.id,
         name: row.name,
         class: class.key().to_string(),
         class_name: class.name(),
         level: row.level,
         xp: row.xp,
-        equipment: equipment.iter().map(|i| i.key().to_string()).collect(),
+        equipment: equipment.iter().map(|i| i.key()).collect(),
         bag: parse_items(&row.bag).iter().map(|i| i.key()).collect(),
         people: people.key(),
         people_name: people.name(),
         people_traits: people.traits(),
-        mov: probe.move_points(),
-        jump: probe.jump_points(),
-        usable,
+        mov: 0,
+        jump: 0,
+        usable: Vec::new(),
         abilities,
         unlocked_classes: Class::ALL
             .into_iter()
             .filter(|c| c.unlocked_for(level, &mastered))
             .map(Class::key)
             .collect(),
-    }
+        jobs,
+        second,
+        reflex: reflex.map(Named::reflex),
+        seconds,
+        reflexes: reflexes.into_iter().map(Named::reflex).collect(),
+        temper: Named::temper(temper),
+        story,
+        stats: Stats::ZERO,
+        sets: set_lines(&equipment),
+    };
+    let probe = Unit::new(0, &unit.to_setup(0), Pos::new(0, 0), Dir::E);
+    unit.mov = probe.move_points();
+    unit.jump = probe.jump_points();
+    unit.stats = probe.stats;
+    unit.usable = probe.abilities().iter().map(|a| a.key()).collect();
+    unit
 }
 
 pub async fn roster(db: &SqlitePool, account: i64) -> sqlx::Result<Vec<RosterUnit>> {
     let rows: Vec<RosterRow> = sqlx::query_as(
-        "SELECT id, name, class, level, xp, equipment, bag, people FROM roster WHERE account_id = ? ORDER BY id",
+        "SELECT id, name, class, level, xp, equipment, bag, people, second, reflex, temper, story
+         FROM roster WHERE account_id = ? ORDER BY id",
     )
     .bind(account)
     .fetch_all(db)
@@ -250,7 +440,17 @@ pub async fn roster(db: &SqlitePool, account: i64) -> sqlx::Result<Vec<RosterUni
     .bind(account)
     .fetch_all(db)
     .await?;
-    Ok(rows.into_iter().map(|r| build_unit(r, &progress)).collect())
+    let points: Vec<(i64, String, i64, String)> = sqlx::query_as(
+        "SELECT j.roster_id, j.class, j.points, j.talents
+         FROM roster_jobs j JOIN roster r ON r.id = j.roster_id WHERE r.account_id = ?",
+    )
+    .bind(account)
+    .fetch_all(db)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|r| build_unit(r, &progress, &points))
+        .collect())
 }
 
 pub async fn roster_unit(

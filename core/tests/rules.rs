@@ -17,6 +17,7 @@ fn setup(seed: u64) -> BattleSetup {
         statutes: 2,
         objective: Default::default(),
         loot: Default::default(),
+        omen: None,
     }
 }
 
@@ -120,6 +121,7 @@ fn violating_a_statute_suspends_then_expels() {
                 statutes: 1,
                 objective: Default::default(),
                 loot: Default::default(),
+                omen: None,
             })
         })
         .find(|(b, _)| b.statutes == [Statute::NoHealing] && b.active_index() == Some(0))
@@ -262,6 +264,7 @@ fn advanced_classes_fight() {
             statutes: 1,
             objective: Default::default(),
             loot: Default::default(),
+            omen: None,
         });
         let (_, ev) = ai::autoplay(&mut b, 10_000);
         assert!(b.is_over());
@@ -288,7 +291,8 @@ fn missions_scale_and_champion_wins() {
     let m1 = presets::mission(7, &allies, 1);
     let m3 = presets::mission(7, &allies, 3);
     assert_eq!(m1, presets::mission(7, &allies, 1), "deterministica");
-    assert!(m3.enemies.len() > m1.enemies.len());
+    let m5 = presets::mission(7, &allies, 5);
+    assert!(m5.enemies.len() > m1.enemies.len());
     assert!(m3.enemies.iter().map(|e| e.level).max() > m1.enemies.iter().map(|e| e.level).max());
     assert!(m1.enemies.iter().all(|e| e.team == 1));
 
@@ -307,6 +311,7 @@ fn missions_scale_and_champion_wins() {
             statutes: 0,
             objective: Objective::Champion(champ_id),
             loot: Default::default(),
+            omen: None,
         };
         let (mut b, _) = Battle::new(&setup);
         let (_, ev) = ai::autoplay(&mut b, 20_000);
@@ -340,6 +345,7 @@ mod statuses {
             statutes: 1,
             objective: Default::default(),
             loot: Default::default(),
+            omen: None,
         }
     }
 
@@ -746,6 +752,7 @@ mod advanced_classes {
                 statutes: 2,
                 objective: Default::default(),
                 loot: Default::default(),
+                omen: None,
             });
             ai::autoplay(&mut b, 20_000);
             assert!(b.is_over(), "seed {seed}: la battaglia non finisce");
@@ -877,6 +884,7 @@ fn healers_do_not_stall_high_level_battles() {
                             statutes: 2,
                             objective: Default::default(),
                             loot: Default::default(),
+                            omen: None,
                         });
                         ai::autoplay(&mut b, 10_000);
                         !matches!(b.winner(), Some(Some(_)))
@@ -889,4 +897,396 @@ fn healers_do_not_stall_high_level_battles() {
         .map(|h| h.join().unwrap())
         .sum();
     assert!(draws <= 3, "{draws} pareggi su 64");
+}
+
+// ------------------------------------------------------------------ regole della versione 6
+
+use tactica_core::combo::Combo;
+use tactica_core::field::FieldKind;
+use tactica_core::gear::{Gear, ItemRef, Rarity, base_index};
+use tactica_core::job::{Picks, Reflex};
+use tactica_core::map::Terrain;
+use tactica_core::omen::Omen;
+use tactica_core::persona::Temper;
+use tactica_core::status::Status;
+
+/// Duello su un prato piatto: l'unità 0 agisce per prima, accanto al nemico.
+fn duel(mut a: UnitSetup, mut b: UnitSetup, distance: i32) -> Battle {
+    a.team = 0;
+    b.team = 1;
+    let (mut x, _) = Battle::new(&BattleSetup {
+        seed: 7,
+        map: None,
+        units: vec![a, b],
+        statutes: 0,
+        objective: Default::default(),
+        loot: Default::default(),
+        omen: None,
+    });
+    let mut s = x.snapshot();
+    for p in s.map.positions().collect::<Vec<_>>() {
+        let t = s.map.tile_mut(p).unwrap();
+        t.terrain = Terrain::Grass;
+        t.height = 2;
+    }
+    s.units[0].pos = Pos::new(3, 3);
+    s.units[1].pos = Pos::new(3 + distance, 3);
+    s.units[1].facing = tactica_core::Dir::W;
+    s.units[0].facing = tactica_core::Dir::E;
+    s.active = Some(0);
+    s.moved = false;
+    s.acted = false;
+    x = Battle::from_snapshot(s);
+    x
+}
+
+fn act(b: &mut Battle, ability: AbilityId) -> Vec<Event> {
+    let target = b.units[1].pos;
+    b.apply(Action::Act { ability, target }).unwrap()
+}
+
+fn mastered(class: Class, level: i32) -> UnitSetup {
+    let mut u = UnitSetup::new(class.name(), 0, class, level);
+    u.mastered = class.learnable().to_vec();
+    u
+}
+
+#[test]
+fn elements_react_with_statuses() {
+    let cases = [
+        (
+            Class::Arcanist,
+            AbilityId::Bolt,
+            Status::Wet,
+            Combo::Conduct,
+        ),
+        (
+            Class::Arcanist,
+            AbilityId::Frost,
+            Status::Wet,
+            Combo::Freeze,
+        ),
+        (
+            Class::Arcanist,
+            AbilityId::Flame,
+            Status::Poison,
+            Combo::Detonate,
+        ),
+        (
+            Class::Stormcaller,
+            AbilityId::Gust,
+            Status::Burn,
+            Combo::Spread,
+        ),
+        (
+            Class::Vanguard,
+            AbilityId::Strike,
+            Status::Frozen,
+            Combo::Shatter,
+        ),
+        (
+            Class::Oracle,
+            AbilityId::Omen,
+            Status::Blight,
+            Combo::Exorcise,
+        ),
+        (
+            Class::Necromancer,
+            AbilityId::ShadowBite,
+            Status::Regen,
+            Combo::Wither,
+        ),
+    ];
+    for (class, ability, status, combo) in cases {
+        let foe = UnitSetup::new("bersaglio", 1, Class::Warden, 20);
+        let dist = if ability == AbilityId::Strike { 1 } else { 2 };
+        let mut dry = duel(mastered(class, 10), foe.clone(), dist);
+        let mut wet = duel(mastered(class, 10), foe, dist);
+        wet.units[1].add_status(status, 3);
+        let from = dry.units[0].pos;
+        let target = dry.units[1].pos;
+        let a = dry.outcomes(0, from, ability, target)[0];
+        let b = wet.outcomes(0, from, ability, target)[0];
+        assert_eq!(b.combo, Some(combo), "{ability:?}");
+        assert!(
+            b.amount > a.amount,
+            "{combo:?}: {} e {}",
+            b.amount,
+            a.amount
+        );
+        // Risolvendo il colpo, la reazione si vede negli eventi.
+        let ev = act(&mut wet, ability);
+        if ev.iter().any(|e| matches!(e, Event::Damaged { by: 0, .. })) {
+            assert!(
+                ev.iter()
+                    .any(|e| matches!(e, Event::Damaged { combo: Some(c), .. } if *c == combo))
+            );
+        }
+        act(&mut dry, ability);
+    }
+}
+
+#[test]
+fn shove_moves_and_hurts() {
+    let foe = UnitSetup::new("bersaglio", 1, Class::Scout, 10);
+    let mut b = duel(mastered(Class::Vanguard, 12), foe, 1);
+    // Un burrone alle spalle del bersaglio.
+    for p in b.map.positions().collect::<Vec<_>>() {
+        if p.x >= 5 {
+            b.map.tile_mut(p).unwrap().height = 0;
+        }
+    }
+    b.units[1].stats.evade = -50;
+    let ev = act(&mut b, AbilityId::Shove);
+    let pushed = ev.iter().find_map(|e| match e {
+        Event::Pushed { from, to, fall, .. } => Some((*from, *to, *fall)),
+        _ => None,
+    });
+    let (from, to, fall) = pushed.expect("la spinta sposta");
+    assert!(to.x > from.x);
+    assert_eq!(b.units[1].pos, to);
+    assert!(to.x < 5 || fall > 0, "cadere fa male");
+    // Chi è radicato non si muove.
+    let foe = UnitSetup::new("bersaglio", 1, Class::Scout, 10);
+    let mut b = duel(mastered(Class::Vanguard, 12), foe, 1);
+    b.units[1].stats.evade = -50;
+    b.units[1].add_status(Status::Root, 3);
+    let ev = act(&mut b, AbilityId::Shove);
+    assert!(!ev.iter().any(|e| matches!(e, Event::Pushed { .. })));
+}
+
+#[test]
+fn fields_appear_hurt_and_vanish() {
+    let foe = UnitSetup::new("bersaglio", 1, Class::Warden, 30);
+    let mut b = duel(mastered(Class::Engineer, 5), foe, 3);
+    let ev = act(&mut b, AbilityId::FireGrenade);
+    let pos = b.units[1].pos;
+    assert!(ev.iter().any(|e| matches!(
+        e,
+        Event::FieldSet {
+            kind: FieldKind::Fire,
+            ..
+        }
+    )));
+    assert_eq!(b.field_at(pos), Some(FieldKind::Fire));
+    // Chi ci resta sopra brucia a fine turno.
+    let mut hurt = false;
+    let mut gone = false;
+    for _ in 0..40 {
+        if b.is_over() {
+            break;
+        }
+        for e in b.apply(Action::EndTurn(tactica_core::Dir::E)).unwrap() {
+            hurt |= matches!(e, Event::FieldDamage { unit: 1, .. });
+            gone |= matches!(e, Event::FieldGone { .. });
+        }
+    }
+    assert!(hurt && gone);
+    assert!(b.fields.is_empty());
+}
+
+#[test]
+fn reflexes_talents_and_second_school() {
+    // Contrattacco: chi colpisce da vicino incassa a sua volta.
+    let mut foe = UnitSetup::new("bersaglio", 1, Class::Warden, 20);
+    foe.reflex = Some(Reflex::Counter);
+    let mut b = duel(mastered(Class::Vanguard, 10), foe, 1);
+    b.units[1].stats.evade = -50;
+    let ev = act(&mut b, AbilityId::Strike);
+    assert!(ev.iter().any(|e| matches!(
+        e,
+        Event::Reacted {
+            reflex: Reflex::Counter,
+            ..
+        }
+    )));
+    assert!(b.units[0].hp < b.units[0].stats.max_hp);
+
+    // Cuore di drago: un colpo mortale lascia 1 HP, una volta sola.
+    let mut foe = UnitSetup::new("bersaglio", 1, Class::Dragoon, 1);
+    foe.reflex = Some(Reflex::DragonHeart);
+    let mut b = duel(mastered(Class::Vanguard, 50), foe, 1);
+    b.units[1].stats.evade = -50;
+    act(&mut b, AbilityId::HeavyBlow);
+    assert_eq!(b.units[1].hp, 1);
+    assert!(b.units[1].is_active());
+
+    // Seconda scuola: innata e padroneggiate dell'altra classe.
+    let mut u = UnitSetup::new("v", 0, Class::Vanguard, 10);
+    u.second = Some(Class::Arcanist);
+    u.mastered = vec![AbilityId::Frost];
+    let b = duel(u, UnitSetup::new("x", 1, Class::Scout, 10), 2);
+    assert!(b.units[0].can_use(AbilityId::Flame));
+    assert!(b.units[0].can_use(AbilityId::Frost));
+    assert!(!b.units[0].can_use(AbilityId::Bolt));
+
+    // I talenti contano nelle statistiche o nei bonus.
+    for class in Class::ALL {
+        for branch in 1..=2u8 {
+            let mut u = UnitSetup::new("t", 0, class, 20);
+            let plain = duel(u.clone(), UnitSetup::new("x", 1, Class::Scout, 10), 2);
+            u.talents = Picks([branch; 3]);
+            let b = duel(u, UnitSetup::new("x", 1, Class::Scout, 10), 2);
+            assert!(
+                b.units[0].stats != plain.units[0].stats
+                    || b.units[0].perks != plain.units[0].perks
+            );
+        }
+    }
+}
+
+#[test]
+fn doom_shadow_and_sleepers() {
+    let foe = UnitSetup::new("bersaglio", 1, Class::Scout, 10);
+    let mut b = duel(mastered(Class::Scout, 10), foe.clone(), 3);
+    b.units[1].add_status(Status::Shadow, 3);
+    let target = b.units[1].pos;
+    assert_eq!(
+        b.apply(Action::Act {
+            ability: AbilityId::Shot,
+            target
+        }),
+        Err(ActionError::Hidden)
+    );
+    // Condanna: allo scadere si cade.
+    let mut b = duel(mastered(Class::Scout, 10), foe, 5);
+    b.units[1].add_status(Status::Doom, 1);
+    for _ in 0..6 {
+        if b.is_over() {
+            break;
+        }
+        b.apply(Action::EndTurn(tactica_core::Dir::E)).unwrap();
+    }
+    assert_eq!(b.winner(), Some(Some(0)));
+}
+
+/// Ogni presagio e ogni carattere: battaglie valide, che finiscono e si
+/// riproducono identiche.
+#[test]
+fn omens_and_generated_foes_replay() {
+    let runs: Vec<_> = Omen::ALL
+        .into_iter()
+        .map(Some)
+        .chain([None; 4])
+        .enumerate()
+        .map(|(i, omen)| {
+            std::thread::spawn(move || {
+                let mut rng = Rng::new(i as u64);
+                let mut over = 0;
+                for seed in 0..12u64 {
+                    let mut units = Vec::new();
+                    for k in 0..8u8 {
+                        let class = Class::ALL[rng.below(20) as usize];
+                        let level = 1 + rng.below(40) as i32;
+                        let mut u = presets::foe(&mut rng, k % 2, class, level, 10);
+                        u.temper = Some(Temper::ALL[(k as usize + i) % 12]);
+                        units.push(u);
+                    }
+                    let s = BattleSetup {
+                        seed,
+                        map: None,
+                        units,
+                        statutes: 2,
+                        objective: Default::default(),
+                        loot: tactica_core::LootRules {
+                            chance: [50, 50],
+                            boost: [5, 5],
+                            champion: None,
+                        },
+                        omen,
+                    };
+                    let (mut b, _) = Battle::new(&s);
+                    let (acts, ev) = ai::autoplay(&mut b, 10_000);
+                    over += b.is_over() as i32;
+                    for e in &ev {
+                        tactica_core::text::describe_event(e, &|i| i.to_string());
+                    }
+                    let (mut r, _) = Battle::new(&s);
+                    for a in acts {
+                        r.apply(a).unwrap();
+                    }
+                    assert_eq!(r.state_hash(), b.state_hash(), "{omen:?}");
+                    // Lo snapshot ricostruisce le stesse anteprime.
+                    let view = Battle::from_snapshot(b.snapshot());
+                    assert_eq!(view.units[0].perks, b.units[0].perks);
+                }
+                over
+            })
+        })
+        .collect();
+    for h in runs {
+        assert_eq!(h.join().unwrap(), 12);
+    }
+}
+
+/// Difficoltà delle missioni: la prima si vince quasi sempre, l'ultima no.
+#[test]
+fn missions_scale_with_difficulty() {
+    let handles: Vec<_> = [1u8, 2, 3, 4, 5]
+        .into_iter()
+        .map(|d| {
+            std::thread::spawn(move || {
+                let mut wins = 0;
+                for seed in 0..60u64 {
+                    let mut rng = Rng::new(seed);
+                    let party: Vec<UnitSetup> = [
+                        Class::Vanguard,
+                        Class::Scout,
+                        Class::Arcanist,
+                        Class::Mender,
+                    ]
+                    .into_iter()
+                    .map(|c| {
+                        let mut u = presets::foe(&mut rng, 0, c, 10, 6);
+                        u.temper = None;
+                        u
+                    })
+                    .collect();
+                    let m = presets::mission(seed, &party, d);
+                    assert!(!m.name.is_empty() && m.enemies.len() >= 2);
+                    let mut units = party;
+                    units.extend(m.enemies);
+                    let (mut b, _) = Battle::new(&BattleSetup {
+                        seed,
+                        map: None,
+                        units,
+                        statutes: m.statutes,
+                        objective: Default::default(),
+                        loot: Default::default(),
+                        omen: m.omen,
+                    });
+                    ai::autoplay(&mut b, 10_000);
+                    wins += (b.winner() == Some(Some(0))) as i32;
+                }
+                wins
+            })
+        })
+        .collect();
+    let w: Vec<i32> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+    println!("vittorie su 60 per difficoltà da 1 a 5: {w:?}");
+    assert!(w[0] > w[2] && w[2] > w[4], "{w:?}");
+    assert!(w[0] >= 30, "{w:?}");
+}
+
+/// Un oggetto con gemme, completo e maledizione conta in battaglia.
+#[test]
+fn special_gear_reaches_the_field() {
+    use tactica_core::gem::{Gem, GemKind};
+    let mut g = Gear::plain(base_index("spa").unwrap(), 2, Rarity::Rare);
+    g.sockets = 2;
+    g.gems = [
+        Some(Gem::new(GemKind::Diamond, 2)),
+        Some(Gem::new(GemKind::Ruby, 2)),
+        None,
+    ];
+    g.plus = 4;
+    let it = ItemRef::Gen(g);
+    assert!(it.name().ends_with("+4"));
+    assert_eq!(ItemRef::from_key(&it.key()), Some(it));
+    let mut u = UnitSetup::new("v", 0, Class::Vanguard, 10);
+    u.equipment = vec![it];
+    let b = duel(u, UnitSetup::new("x", 1, Class::Scout, 10), 1);
+    // Diamante +8% luce, parola «Alba» +20%.
+    let holy = b.units[0].perks.boost[tactica_core::ability::Element::Holy as usize];
+    assert_eq!(holy, 28);
 }

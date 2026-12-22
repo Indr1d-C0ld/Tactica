@@ -10,7 +10,11 @@ const RARITY_COLORS := {
 	"rare": Color(0.38, 0.66, 1.0),
 	"epic": Color(0.78, 0.5, 1.0),
 	"legendary": Color(1.0, 0.65, 0.25),
+	"mythic": Color(1.0, 0.36, 0.42),
 }
+const RARITY_ORDER := ["common", "uncommon", "rare", "epic", "legendary", "mythic"]
+const RARITY_NAMES := {"common": "comune", "uncommon": "non comune", "rare": "raro", "epic": "epico",
+	"legendary": "leggendario", "mythic": "mitico"}
 
 const STAT_NAMES := {"atk": "ATK", "def": "DEF", "mag": "MAG", "res": "RES", "max_hp": "HP",
 	"max_mp": "MP", "spd": "VEL", "mov": "MOV", "evade": "SCHIV", "jump": "SALTO"}
@@ -59,7 +63,10 @@ static func describe(key: String, ability_name: Callable = Callable()) -> String
 	if d.is_empty():
 		return key
 	var lines: Array[String] = [bb_name(key)]
-	lines.append("[color=#aaa]%s · %s[/color]" % [str(d.get("rarity_name", "")).capitalize(), d.get("slot", "")])
+	var head: Array[String] = [str(d.get("rarity_name", "")).capitalize(), str(d.get("kind", d.get("slot", "")))]
+	if int(d.get("tier", 0)) > 0:
+		head.append("grado %d" % int(d["tier"]))
+	lines.append("[color=#aaa]%s[/color]" % " · ".join(head))
 	var b := bonus_text(d.get("bonus", {}))
 	if b != "":
 		lines.append(b)
@@ -73,6 +80,11 @@ static func describe(key: String, ability_name: Callable = Callable()) -> String
 	if d.get("lore") != null:
 		lines.append("[i][color=#cba]%s[/color][/i]" % d["lore"])
 	return "\n".join(lines)
+
+
+## Icona minuscola di uno status.
+static func status_icon(key: String) -> Texture2D:
+	return preload("res://scripts/glyphs.gd").icon(key)
 
 
 ## Testo senza tag BBCode (per i tooltip, che non li interpretano).

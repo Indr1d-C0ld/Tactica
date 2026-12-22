@@ -6,15 +6,22 @@ pub mod ability;
 pub mod ai;
 pub mod battle;
 pub mod class;
+pub mod combo;
 pub mod consumable;
 pub mod craft;
+pub mod field;
 pub mod gear;
+pub mod gem;
 pub mod item;
+pub mod job;
 pub mod map;
+pub mod omen;
 pub mod people;
+pub mod persona;
 pub mod presets;
 pub mod progression;
 pub mod rng;
+pub mod sets;
 pub mod status;
 pub mod statute;
 pub mod text;
@@ -25,7 +32,7 @@ pub mod unit;
 /// 1: versione iniziale; 2: status alterati; 3: anche gli alleati bloccano il passaggio;
 /// 4: bottino dalle unità sconfitte, effetti degli oggetti generati, mappe più grandi con forme del terreno.
 /// 5: le cure si affievoliscono nelle battaglie lunghe.
-pub const RULES_VERSION: u32 = 5;
+pub const RULES_VERSION: u32 = 6;
 
 /// Versione del protocollo client-server (messaggi, snapshot, rotte usate
 /// dal client): cambia quando un client vecchio non funzionerebbe più.

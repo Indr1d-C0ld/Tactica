@@ -64,7 +64,7 @@ impl Settings {
 
     pub async fn save(&self, db: &SqlitePool) -> sqlx::Result<()> {
         let map = serde_json::to_value(self).expect("impostazioni");
-        let mut tx = db.begin().await?;
+        let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
         for (k, v) in map.as_object().expect("oggetto") {
             sqlx::query(
                 "INSERT INTO settings (key, value) VALUES (?, ?)

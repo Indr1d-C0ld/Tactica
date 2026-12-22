@@ -22,6 +22,11 @@ godot --headless --path client --import
 | `decor.py` | vegetazione, sassi e cristalli per ambiente: `decor.png` e `decor.json` |
 | `backdrop.py` | i cinque fondali 960x540 |
 | `frames.py` | cornici, pulsanti, barre, caselle di spunta e logo in `client/assets/ui/` |
+| `pixellab_import.py` | compone i personaggi di PixelLab in `units.png` e `units_people.png` (20 classi × 5 popoli × 2 squadre) |
+| `newclasses.py` | ricava le otto classi nuove dai personaggi esistenti; lo usa `pixellab_import.py` |
+| `pixellab_portraits.py` | ritratti 64x64 per classe, popolo e squadra |
+| `icons.py` | icone 32x32 disegnate in casa e atlante `items.png` (16 colonne, 228 icone); `--check` elenca quelle mancanti |
+| `doc_sheets.py` | fogli per la documentazione: `docs/img/sprite_sheet.png`, `popoli.png`, `ritratti.png`, `icone.png` |
 | `worldmap2x.py` | mappa della campagna raddoppiata a 960x544 |
 | `master_palette.py` | riduce tutta la grafica a 256 colori (k-means in OKLab): `palette.png`, `palette_lut.png`, `docs/palette.gpl`. Va lanciato per ultimo |
 | `build.py` | lancia tutti i generatori, in parallelo dove si può, e la palette alla fine |

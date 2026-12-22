@@ -20,16 +20,26 @@ pub enum Statute {
     NoDownwardStrike,
     /// Vietato infliggere status negativi.
     NoAilments,
+    /// Vietato colpire alle spalle.
+    NoBackstab,
+    /// Vietato usare consumabili.
+    NoItems,
+    /// Vietato spingere o trascinare.
+    NoShoving,
 }
 
 pub struct StatuteCtx {
     pub user_height: i32,
     pub target_height: i32,
     pub previous_ability: Option<AbilityId>,
+    /// Il bersaglio dà le spalle a chi agisce.
+    pub from_behind: bool,
+    /// L'azione è un consumabile.
+    pub item: bool,
 }
 
 impl Statute {
-    pub const POOL: [Statute; 9] = [
+    pub const POOL: [Statute; 14] = [
         Statute::NoHealing,
         Statute::NoElement(Element::Fire),
         Statute::NoElement(Element::Ice),
@@ -39,6 +49,11 @@ impl Statute {
         Statute::NoEcho,
         Statute::NoDownwardStrike,
         Statute::NoAilments,
+        Statute::NoElement(Element::Dark),
+        Statute::NoElement(Element::Water),
+        Statute::NoBackstab,
+        Statute::NoItems,
+        Statute::NoShoving,
     ];
 
     pub fn name(self) -> String {
@@ -50,6 +65,9 @@ impl Statute {
             Statute::NoEcho => "Divieto d'eco".into(),
             Statute::NoDownwardStrike => "Divieto di colpire dall'alto".into(),
             Statute::NoAilments => "Niente alterazioni".into(),
+            Statute::NoBackstab => "Divieto di colpire alle spalle".into(),
+            Statute::NoItems => "Niente consumabili".into(),
+            Statute::NoShoving => "Vietato spingere".into(),
         }
     }
 
@@ -65,6 +83,11 @@ impl Statute {
                     && ctx.target_height < ctx.user_height
             }
             Statute::NoAilments => ab.effect.is_some_and(|e| e.status.is_negative()),
+            Statute::NoBackstab => {
+                ctx.from_behind && !matches!(ab.kind, Kind::Heal | Kind::Support)
+            }
+            Statute::NoItems => ctx.item,
+            Statute::NoShoving => ab.push != 0,
         }
     }
 

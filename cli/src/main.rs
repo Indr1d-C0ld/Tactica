@@ -109,6 +109,7 @@ fn demo_setup(seed: u64) -> BattleSetup {
         statutes: 2,
         objective: Default::default(),
         loot: Default::default(),
+        omen: tactica_core::omen::Omen::roll(&mut tactica_core::rng::Rng::new(seed ^ 0x6f6d_656e)),
     }
 }
 

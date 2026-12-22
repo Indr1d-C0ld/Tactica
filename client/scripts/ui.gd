@@ -171,3 +171,10 @@ static func clear(node: Node) -> void:
 
 static func full_rect(c: Control) -> void:
 	c.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+
+## Testo con un suggerimento al passaggio, in BBCode. Apostrofi, virgolette e
+## parentesi quadre nel suggerimento romperebbero il marcatore: si sostituiscono.
+static func hint(tip: String, text: String) -> String:
+	var t := tip.replace("'", "’").replace("\"", "”").replace("[", "(").replace("]", ")")
+	return "[hint=%s]%s[/hint]" % [t, text]

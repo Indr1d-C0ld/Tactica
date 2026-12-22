@@ -9,15 +9,23 @@
 
 // Il derive di gdext genera inizializzazioni `base: base`.
 #![allow(clippy::redundant_field_names)]
+// Le viste in JSON sono oggetti con molti campi.
+#![recursion_limit = "256"]
 
+mod fx;
 mod paint;
+mod spells;
+mod stage;
 
 use godot::classes::{Image, image::Format};
 use godot::prelude::*;
 use serde_json::{Value, json};
 use tactica_core::ability::AbilityId;
 use tactica_core::ai;
+use tactica_core::omen::Omen;
 use tactica_core::presets;
+use tactica_core::rng::Rng;
+use tactica_core::status::Status;
 use tactica_core::text::describe_event;
 use tactica_core::{Action, Battle, BattleSetup, Dir, Event, Pos, Snapshot, UnitSetup};
 
@@ -72,6 +80,7 @@ impl TacticaEngine {
             units,
             statutes: statutes.max(0) as usize,
             objective: Default::default(),
+            omen: Omen::roll(&mut Rng::new(seed as u64 ^ 0x6f6d_656e)),
             // Schermaglia locale: i nemici sconfitti lasciano oggetti (non salvati).
             loot: tactica_core::LootRules {
                 chance: [0, 40],
@@ -103,21 +112,26 @@ impl TacticaEngine {
         }))
     }
 
-    /// Squadra dimostrativa (4 classi base equipaggiate) in JSON.
+    /// Squadra dimostrativa in JSON: quattro unità generate dal seme, con classi,
+    /// popoli, caratteri, equipaggiamento e talenti sempre diversi.
     #[func]
-    fn demo_party_json(team: i64, level: i64) -> GString {
-        let names = if team == 0 {
-            ["Alda", "Brenno", "Cora", "Dario"]
-        } else {
-            ["Ezio", "Fosca", "Gualtiero", "Ilaria"]
-        };
-        gs(serde_json::to_string(&if team == 0 {
-            // La squadra blu usa l'equipaggiamento con gli status, per mostrarli in azione.
-            presets::status_party(0, level as i32, names)
-        } else {
-            presets::demo_party(1, level as i32, names)
-        })
-        .expect("json"))
+    fn demo_party_json(team: i64, level: i64, seed: i64) -> GString {
+        use tactica_core::class::Class;
+        let mut rng = Rng::new((seed as u64).wrapping_mul(31).wrapping_add(team as u64 + 1));
+        let mut units: Vec<UnitSetup> = Vec::new();
+        while units.len() < 4 {
+            let class = Class::ALL[rng.below(Class::ALL.len() as u32) as usize];
+            // Una squadra varia: niente doppioni e almeno uno che cura o aiuta.
+            let last = units.len() == 3 && !units.iter().any(|u| u.class.is_support());
+            if units.iter().any(|u| u.class == class) || (last && !class.is_support()) {
+                continue;
+            }
+            let u = presets::foe(&mut rng, team as u8, class, level as i32, 55);
+            if units.iter().all(|o| o.name != u.name) {
+                units.push(u);
+            }
+        }
+        gs(serde_json::to_string(&units).expect("json"))
     }
 
     #[func]
@@ -184,7 +198,7 @@ impl TacticaEngine {
     #[func]
     fn preview_json(&self, unit: i64, ability_key: GString, target: Vector2i) -> GString {
         match ability(&ability_key) {
-            Some(a) => self.preview_cast(unit, a.into(), target),
+            Some(a) => self.preview_cast(unit, a.into(), target, false),
             None => gs("{}"),
         }
     }
@@ -215,7 +229,7 @@ impl TacticaEngine {
     #[func]
     fn item_preview_json(&self, unit: i64, slot: i64, target: Vector2i) -> GString {
         match self.bag_cast(unit, slot) {
-            Some(cast) => self.preview_cast(unit, cast, target),
+            Some(cast) => self.preview_cast(unit, cast, target, true),
             None => gs("{}"),
         }
     }
@@ -225,6 +239,7 @@ impl TacticaEngine {
         unit: i64,
         cast: tactica_core::consumable::Cast,
         target: Vector2i,
+        item: bool,
     ) -> GString {
         let a = cast.ability;
         let Some(b) = &self.battle else {
@@ -250,10 +265,18 @@ impl TacticaEngine {
                     "status": o.status.map(|e| e.status.name()),
                     "status_chance": o.status.map_or(0, |e| e.chance * o.hit_pct / 100),
                     "cleanse": o.cleanse,
+                    "crit": o.crit_pct,
+                    "hits": o.hits,
+                    "combo": o.combo.map(|c| json!({"name": c.name(), "text": c.describe()})),
+                    "pincer": o.pincer,
                 })
             })
             .collect();
-        let violations: Vec<String> = b.violations(u.pos, a, t).iter().map(|s| s.name()).collect();
+        let violations: Vec<String> = b
+            .violations_cast(u.pos, a, t, item)
+            .iter()
+            .map(|s| s.name())
+            .collect();
         let area: Vec<Value> = b
             .map
             .positions()
@@ -282,8 +305,14 @@ impl TacticaEngine {
                     "key": d.key,
                     "name": d.name,
                     "mp_cost": d.mp_cost,
-                    "usable": u.mp >= d.mp_cost,
+                    "usable": u.mp >= d.mp_cost
+                        && !(u.has(Status::Silence)
+                            && d.kind != tactica_core::ability::Kind::Physical),
                     "range": [d.range_min, d.range_max],
+                    "text": a.describe(),
+                    "reach": a.reach_text(),
+                    "element_key": d.element.map(|e| e.key()),
+                    "school": a.school().map(|c| c.name()),
                     "aoe": d.aoe,
                     "element": d.element.map(|e| e.name()),
                     "status": d.effect.map(|e| e.status.name()),
@@ -391,7 +420,18 @@ impl TacticaEngine {
                     "penalties": u.penalties,
                     "statuses": u.statuses.iter().map(|(s, t)| json!({
                         "key": s.key(), "name": s.name(), "turns": t, "negative": s.is_negative(),
+                        "text": s.describe(),
                     })).collect::<Vec<_>>(),
+                    "elite": u.elite,
+                    "temper": u.temper().name(),
+                    "temper_text": u.temper().describe(),
+                    "reflex": u.reflex.map(|r| r.name()),
+                    "reflex_text": u.reflex.map(|r| r.describe()),
+                    "reflex_ready": !(u.reflex_spent && u.reflex.is_some_and(|r| r.once())),
+                    "second": u.second.map(|c| c.name()),
+                    "talents": u.talents.talents(u.class).map(|t| t.name).collect::<Vec<_>>(),
+                    "equipment": u.equipment.iter().map(|i| i.key()).collect::<Vec<_>>(),
+                    "ct": u.ct,
                     "bag": u.bag.iter().map(|i| i.map(|i| json!({
                         "key": i.key(), "name": i.name(),
                     }))).collect::<Vec<_>>(),
@@ -421,6 +461,78 @@ impl TacticaEngine {
         out
     }
 
+    /// Variante dell'abilità che un consumabile lancia ("" se non è un consumabile).
+    #[func]
+    fn item_cast(&self, key: GString) -> GString {
+        let cast = tactica_core::gear::ItemRef::from_key(&key.to_string())
+            .and_then(|i| i.consumable())
+            .and_then(|c| serde_json::to_value(c.cast().ability).ok());
+        match cast {
+            Some(Value::String(s)) => gs(s),
+            _ => GString::new(),
+        }
+    }
+
+    /// Presagio della battaglia: `{"key","name","text"}` o `{}`.
+    #[func]
+    fn omen_json(&self) -> GString {
+        match self.battle.as_ref().and_then(|b| b.snapshot().omen) {
+            Some(o) => {
+                gs(json!({"key": o.key(), "name": o.name(), "text": o.describe()}).to_string())
+            }
+            None => gs("{}"),
+        }
+    }
+
+    /// Battuta di un'unità in un momento (`start`, `kill`, `hurt`, `ally_down`,
+    /// `big`, `win`, `return`), secondo il suo carattere.
+    #[func]
+    fn bark(&self, unit: i64, moment: GString, pick: i64) -> GString {
+        use tactica_core::persona::{Moment, bark};
+        let (Some(b), Some(m)) = (&self.battle, Moment::from_key(&moment.to_string())) else {
+            return GString::new();
+        };
+        b.units
+            .get(unit as usize)
+            .map_or(GString::new(), |u| gs(bark(u.temper(), m, pick as u32)))
+    }
+
+    /// Ordine dei prossimi turni (indici delle unità), stimato dall'iniziativa.
+    #[func]
+    fn turn_order(&self, n: i64) -> PackedInt32Array {
+        let mut out = PackedInt32Array::new();
+        let Some(b) = &self.battle else { return out };
+        let mut ct: Vec<(usize, i32, i32)> = b
+            .units
+            .iter()
+            .enumerate()
+            .filter(|(_, u)| u.is_active() && u.suspended == 0)
+            .map(|(i, u)| (i, u.ct, u.effective_speed().max(1)))
+            .collect();
+        if let Some(a) = b.active_index() {
+            out.push(a as i32);
+            if let Some(c) = ct.iter_mut().find(|c| c.0 == a) {
+                c.1 -= 100;
+            }
+        }
+        while !ct.is_empty() && out.len() < n.max(0) as usize {
+            // Passi che mancano al primo che arriva a 100.
+            let wait = ct
+                .iter()
+                .map(|(_, c, s)| ((100 - c).max(0) + s - 1) / s)
+                .min()
+                .unwrap_or(0);
+            for c in &mut ct {
+                c.1 += c.2 * wait;
+            }
+            let best = (0..ct.len()).max_by_key(|&i| (ct[i].1, std::cmp::Reverse(ct[i].0)));
+            let Some(best) = best else { break };
+            out.push(ct[best].0 as i32);
+            ct[best].1 -= 100;
+        }
+        out
+    }
+
     /// Casella: terreno, altezza, effetti del terreno e unità presente.
     #[func]
     fn tile_info_json(&self, target: Vector2i) -> GString {
@@ -439,6 +551,7 @@ impl TacticaEngine {
             "effects": t.terrain.effects(),
             "unit": unit,
             "loot": loot,
+            "field": b.field_at(p).map(|f| json!({"name": f.name(), "text": f.describe()})),
         })
         .to_string())
     }
@@ -541,6 +654,7 @@ impl TacticaEngine {
         let Some(i) = ItemRef::from_key(&key.to_string()) else {
             return gs("{}");
         };
+        let gear = i.gear();
         let classes: Vec<&str> = if i.classes().is_empty() {
             Class::ALL.iter().map(|c| c.key()).collect()
         } else {
@@ -558,71 +672,77 @@ impl TacticaEngine {
             "in_shop": matches!(i, ItemRef::Fixed(f) if f.def().in_shop),
             "rarity": i.rarity().key(),
             "rarity_name": i.rarity().name(),
-            "effects": i.effects().into_iter().map(|e| e.describe()).collect::<Vec<_>>(),
+            "kind": i.kind_name(),
+            "tier": i.tier(),
+            "effects": i.details(),
+            "set": i.set().map(|s| s.code),
+            "plus": gear.map_or(0, |g| g.plus),
+            "sockets": gear.map_or(0, |g| g.sockets),
+            "gems": gear.map_or(Vec::new(), |g| {
+                g.gems().iter().map(|x| ItemRef::Gem(*x).icon()).collect::<Vec<_>>()
+            }),
+            "cursed": gear.is_some_and(|g| g.flaw().is_some()),
             "icon": i.icon(),
             "lore": i.lore(),
         })
         .to_string())
     }
 
-    /// Effetto visivo di un'abilità (nome della variante, es. "Flame"):
-    /// `{"fx": ..., "projectile": bool, "aoe": n}`.
+    /// Regia di un'abilità (nome della variante, es. "Flame") per la scena:
+    /// suono, slancio e tempi. Gli effetti li disegna `TacticaFx.cast`.
     #[func]
     fn ability_fx(variant: GString) -> GString {
-        use tactica_core::ability::{Element, Kind};
         let Ok(a) = serde_json::from_value::<AbilityId>(Value::String(variant.to_string())) else {
             return gs("{}");
         };
         let d = a.def();
-        let fx = match (d.kind, d.element) {
-            (Kind::Heal, _) => "heal",
-            (Kind::Support, _) if d.cleanse => "heal",
-            (Kind::Support, _) => match d.effect {
-                Some(e) if e.status.is_negative() => "debuff",
-                _ => "buff",
+        let s = spells::show(a);
+        gs(json!({
+            "key": d.key,
+            "name": d.name,
+            "aoe": d.aoe,
+            "hits": d.hits.max(1),
+            "sound": s.sound,
+            "launch": match s.missile {
+                fx::Missile::Arrow | fx::Missile::Lance => "arrow",
+                fx::Missile::Flask | fx::Missile::Boulder => "throw",
+                _ => "",
             },
-            (_, Some(Element::Fire)) => "fire",
-            (_, Some(Element::Ice)) => "ice",
-            (_, Some(Element::Thunder)) => "thunder",
-            (_, Some(Element::Holy)) => "holy",
-            (Kind::Physical, None) if d.drain => "drain",
-            (Kind::Physical, None) if d.ranged => "impact",
-            (Kind::Physical, None) => "slash",
-            (Kind::Magic, None) => "debuff",
+            "power": d.power,
+            "lunge": s.lunge,
+            "leap": s.leap,
+            "magic": s.circle.is_some(),
+            "tier": s.tier,
+        })
+        .to_string())
+    }
+
+    /// Nome e spiegazione di un termine delle regole dal nome della variante:
+    /// `kind` è `status`, `reflex`, `combo` o `field`.
+    #[func]
+    fn term(kind: GString, variant: GString) -> GString {
+        use tactica_core::combo::Combo;
+        use tactica_core::field::FieldKind;
+        use tactica_core::job::Reflex;
+        let v = Value::String(variant.to_string());
+        let out = match kind.to_string().as_str() {
+            "status" => serde_json::from_value::<Status>(v).ok().map(|s| {
+                json!({"key": s.key(), "name": s.name(), "text": s.describe(), "negative": s.is_negative()})
+            }),
+            "reflex" => serde_json::from_value::<Reflex>(v)
+                .ok()
+                .map(|r| json!({"key": r.key(), "name": r.name(), "text": r.describe()})),
+            "combo" => serde_json::from_value::<Combo>(v)
+                .ok()
+                .map(|c| json!({"key": c.key(), "name": c.name(), "text": c.describe()})),
+            "field" => serde_json::from_value::<FieldKind>(v)
+                .ok()
+                .map(|f| json!({"key": f.key(), "name": f.name(), "text": f.describe()})),
+            _ => None,
         };
-        // Suono: arma (taglio, affondo, contundente, freccia, lancio), elemento,
-        // cura o rianimazione; per i supporti un incantesimo generico (lo status
-        // ha poi il suo suono quando viene applicato).
-        let sound = match (d.kind, d.element) {
-            _ if d.revive => "revive",
-            _ if d.restore_mp => "mp",
-            (Kind::Heal, _) => "heal",
-            (Kind::Support, _) if d.cleanse => "cleanse",
-            (Kind::Support, _) => "magic",
-            (Kind::Physical, _) if d.key == "lob" => "throw",
-            (Kind::Physical, _) if d.ranged => "arrow",
-            (Kind::Physical, _) if d.drain => "drain",
-            (Kind::Physical, Some(Element::Fire)) => "fire",
-            (Kind::Physical, Some(Element::Ice)) => "ice",
-            (Kind::Physical, Some(Element::Thunder)) => "thunder",
-            (Kind::Physical, Some(Element::Holy)) => "blunt",
-            (Kind::Physical, None)
-                if matches!(
-                    d.key,
-                    "charge" | "leap" | "dive_strike" | "dragon_lance" | "backstab"
-                ) =>
-            {
-                "pierce"
-            }
-            (Kind::Physical, None) if d.power >= 160 => "slash_heavy",
-            (Kind::Physical, None) => "slash",
-            (_, Some(Element::Fire)) => "fire",
-            (_, Some(Element::Ice)) => "ice",
-            (_, Some(Element::Thunder)) => "thunder",
-            (_, Some(Element::Holy)) => "holy",
-            (Kind::Magic, None) => "magic",
-        };
-        gs(json!({ "fx": fx, "projectile": d.ranged, "aoe": d.aoe, "sound": sound }).to_string())
+        gs(out
+            .unwrap_or_else(|| json!({"key": "", "name": variant.to_string(), "text": ""}))
+            .to_string())
     }
 
     #[func]

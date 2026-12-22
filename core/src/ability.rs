@@ -5,6 +5,7 @@
 //! padroneggiate accumulando punti risonanza (vedi `progression`).
 
 use crate::class::Class;
+use crate::field::FieldKind;
 use crate::status::{Status, StatusEffect};
 
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -24,15 +25,55 @@ pub enum Element {
     Ice,
     Thunder,
     Holy,
+    Water,
+    Earth,
+    Wind,
+    Dark,
 }
 
 impl Element {
+    pub const ALL: [Element; 8] = [
+        Element::Fire,
+        Element::Ice,
+        Element::Thunder,
+        Element::Holy,
+        Element::Water,
+        Element::Earth,
+        Element::Wind,
+        Element::Dark,
+    ];
+
     pub fn name(self) -> &'static str {
         match self {
             Element::Fire => "fuoco",
             Element::Ice => "ghiaccio",
             Element::Thunder => "fulmine",
             Element::Holy => "luce",
+            Element::Water => "acqua",
+            Element::Earth => "terra",
+            Element::Wind => "vento",
+            Element::Dark => "ombra",
+        }
+    }
+
+    /// Con la preposizione: "di fuoco", "d'acqua".
+    pub fn of(self) -> String {
+        match self {
+            Element::Water | Element::Dark => format!("d'{}", self.name()),
+            _ => format!("di {}", self.name()),
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Element::Fire => "fire",
+            Element::Ice => "ice",
+            Element::Thunder => "thunder",
+            Element::Holy => "holy",
+            Element::Water => "water",
+            Element::Earth => "earth",
+            Element::Wind => "wind",
+            Element::Dark => "dark",
         }
     }
 }
@@ -130,6 +171,89 @@ pub enum AbilityId {
     SleepPowder,
     LeadVial,
     WindFeather,
+    // Quarta serie: scuole classiche con gli elementi e gli status nuovi
+    ArmorBreak,
+    Shove,
+    MarkShot,
+    FlameArrow,
+    Torrent,
+    StoneSpear,
+    LightVeil,
+    GaleEdge,
+    HallowedGround,
+    Cloak,
+    Assassinate,
+    DragonBreath,
+    Elegy,
+    Acid,
+    Brambles,
+    AbyssSpirit,
+    ShadeSpirit,
+    // Asceta
+    Palm,
+    Flurry,
+    Roundhouse,
+    Shockwave,
+    InnerBreath,
+    PressurePoint,
+    // Negromante
+    ShadowBite,
+    Curse,
+    DoomCall,
+    SoulSiphon,
+    Miasma,
+    BloodPact,
+    // Cronomante
+    Tick,
+    Quicken,
+    Stasis,
+    TimeTheft,
+    Rewind,
+    TimePush,
+    // Danzalame
+    BladeStep,
+    Pirouette,
+    VeilDance,
+    IronDance,
+    Flourish,
+    GrandFinale,
+    // Berserker
+    RagingBlow,
+    WarCry,
+    Groundbreaker,
+    Cleaver,
+    Bloodthirst,
+    BullRush,
+    // Artificiere
+    NailShot,
+    Snare,
+    SmokeBomb,
+    FireGrenade,
+    Harpoon,
+    ReactivePlate,
+    // Tempestario
+    Gust,
+    Wave,
+    Cyclone,
+    Rain,
+    BallLightning,
+    SeaMist,
+    // Oracolo
+    Omen,
+    Revelation,
+    FallingStar,
+    FateVeil,
+    BlindingLight,
+    Consecrate,
+    // Consumabili della seconda serie
+    WaterFlask,
+    ShockOrb,
+    GloomVial,
+    SmokeFlask,
+    HolyWater,
+    RageSerum,
+    HourSand,
+    ThornSeed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,6 +287,24 @@ pub struct Ability {
     pub restore_mp: bool,
     /// Rianima un alleato sconfitto con `power`% degli HP.
     pub revive: bool,
+    /// Caselle di spinta (negativo: attira verso chi agisce).
+    pub push: i32,
+    /// Campo lasciato sulle caselle dell'area, per tanti giri.
+    pub field: Option<(FieldKind, i32)>,
+    /// Chi agisce paga questa % dei propri HP massimi.
+    pub recoil: i32,
+    /// Danni aumentati della metà sui bersagli sotto il 30% degli HP.
+    pub execute: bool,
+    /// Iniziativa data (o tolta, se negativa) al bersaglio.
+    pub ct: i32,
+    /// MP bruciati al nemico colpito.
+    pub mp_burn: i32,
+    /// Status che chi agisce dà a sé stesso.
+    pub self_effect: Option<StatusEffect>,
+    /// Percentuale di difesa ignorata.
+    pub pierce: i32,
+    /// Numero di colpi (ognuno con la sua probabilità).
+    pub hits: i32,
 }
 
 const BASE: Ability = Ability {
@@ -185,6 +327,15 @@ const BASE: Ability = Ability {
     fixed: false,
     restore_mp: false,
     revive: false,
+    push: 0,
+    field: None,
+    recoil: 0,
+    execute: false,
+    ct: 0,
+    mp_burn: 0,
+    self_effect: None,
+    pierce: 0,
+    hits: 1,
 };
 
 const fn fx(status: Status, chance: i32, duration: i32) -> Option<StatusEffect> {
@@ -215,7 +366,7 @@ macro_rules! ab {
 use Element::*;
 
 /// Indicizzata per `AbilityId as usize`: l'ordine deve coincidere con l'enum.
-static TABLE: [Ability; 87] = [
+static TABLE: [Ability; 160] = [
     ab!(Strike, "strike", "Colpo", Physical, 100, 0, (1, 1)),
     ab!(
         HeavyBlow,
@@ -374,13 +525,96 @@ static TABLE: [Ability; 87] = [
         ranged: true, effect: fx(Status::Burden, 80, 3)),
     ab!(WindFeather, "wind_feather", "Piuma del vento", Support, 0, 0, (0, 1), vertical: 3,
         effect: fx(Status::Flight, 100, 3)),
+    // Quarta serie: scuole classiche con gli elementi e gli status nuovi
+    ab!(ArmorBreak, "armor_break", "Breccia", Physical, 100, 7, (1, 1), master_rp: 110, effect: fx(Status::Broken, 65, 3)),
+    ab!(Shove, "shove", "Spintone", Physical, 80, 4, (1, 1), master_rp: 80, push: 2),
+    ab!(MarkShot, "mark_shot", "Freccia segnaletica", Physical, 70, 6, (2, 6), vertical: 6, ranged: true, master_rp: 90, effect: fx(Status::Marked, 85, 3)),
+    ab!(FlameArrow, "flame_arrow", "Freccia incendiaria", Physical, 100, 7, (2, 5), vertical: 5, ranged: true, element: Some(Fire), master_rp: 110, effect: fx(Status::Burn, 60, 3)),
+    ab!(Torrent, "torrent", "Torrente", Magic, 120, 12, (1, 4), aoe: 1, vertical: 4, element: Some(Water), master_rp: 120, effect: fx(Status::Wet, 80, 3)),
+    ab!(StoneSpear, "stone_spear", "Lancia di pietra", Magic, 155, 12, (1, 4), vertical: 5, element: Some(Earth), master_rp: 120, effect: fx(Status::Broken, 30, 2)),
+    ab!(LightVeil, "light_veil", "Velo di luce", Support, 0, 8, (0, 3), aoe: 1, vertical: 4, master_rp: 100, effect: fx(Status::Veil, 100, 3)),
+    ab!(GaleEdge, "gale_edge", "Lama del vento", Physical, 120, 7, (1, 1), element: Some(Wind), master_rp: 100, push: 1),
+    ab!(HallowedGround, "hallowed_ground", "Suolo consacrato", Heal, 45, 12, (0, 2), aoe: 1, vertical: 4, master_rp: 130, field: Some((FieldKind::Holy, 2))),
+    ab!(Cloak, "cloak", "Manto d'ombra", Support, 0, 8, (0, 0), vertical: 4, master_rp: 120, effect: fx(Status::Shadow, 100, 2)),
+    ab!(Assassinate, "assassinate", "Colpo di grazia", Physical, 130, 10, (1, 1), master_rp: 150, execute: true),
+    ab!(DragonBreath, "dragon_breath", "Soffio del drago", Physical, 95, 12, (1, 3), aoe: 1, vertical: 5, element: Some(Fire), master_rp: 140, effect: fx(Status::Burn, 50, 3)),
+    ab!(Elegy, "elegy", "Elegia", Support, 0, 8, (1, 4), aoe: 1, vertical: 4, master_rp: 110, effect: fx(Status::Weak, 65, 3)),
+    ab!(Acid, "acid", "Acido", Support, 0, 9, (1, 4), aoe: 1, vertical: 4, ranged: true, master_rp: 110, effect: fx(Status::Broken, 70, 3)),
+    ab!(Brambles, "brambles", "Muro di rovi", Support, 0, 10, (1, 4), aoe: 1, vertical: 5, master_rp: 120, effect: fx(Status::Root, 35, 1), field: Some((FieldKind::Thorns, 3))),
+    ab!(AbyssSpirit, "abyss_spirit", "Spirito dell'abisso", Magic, 150, 28, (2, 5), aoe: 2, vertical: 6, element: Some(Water), master_rp: 170, effect: fx(Status::Wet, 70, 3)),
+    ab!(ShadeSpirit, "shade_spirit", "Spirito dell'ombra", Magic, 155, 26, (2, 5), aoe: 1, vertical: 6, element: Some(Dark), master_rp: 170, effect: fx(Status::Blight, 50, 3)),
+    // Asceta
+    ab!(Palm, "palm", "Palmo", Physical, 115, 3, (1, 1), push: 1),
+    ab!(Flurry, "flurry", "Raffica di pugni", Physical, 52, 8, (1, 1), master_rp: 100, hits: 3),
+    ab!(Roundhouse, "roundhouse", "Calcio rotante", Physical, 90, 9, (1, 1), aoe: 1, master_rp: 120, push: 1),
+    ab!(Shockwave, "shockwave", "Onda d'urto", Physical, 105, 8, (1, 3), vertical: 4, element: Some(Wind), master_rp: 110),
+    ab!(InnerBreath, "inner_breath", "Respiro interiore", Heal, 150, 8, (0, 0), vertical: 4, master_rp: 90, cleanse: true),
+    ab!(PressurePoint, "pressure_point", "Punto di pressione", Physical, 90, 8, (1, 1), master_rp: 120, effect: fx(Status::Weak, 70, 3)),
+    // Negromante
+    ab!(ShadowBite, "shadow_bite", "Morso d'ombra", Magic, 95, 6, (1, 4), vertical: 4, element: Some(Dark), drain: true),
+    ab!(Curse, "curse", "Maledizione", Support, 0, 10, (1, 4), aoe: 1, vertical: 4, master_rp: 110, effect: fx(Status::Blight, 75, 3)),
+    ab!(DoomCall, "doom_call", "Sentenza", Support, 0, 20, (1, 3), vertical: 4, master_rp: 180, effect: fx(Status::Doom, 45, 3)),
+    ab!(SoulSiphon, "soul_siphon", "Risucchio d'anima", Magic, 120, 12, (1, 4), vertical: 5, element: Some(Dark), master_rp: 130, mp_burn: 12),
+    ab!(Miasma, "miasma", "Miasma", Magic, 85, 20, (2, 5), aoe: 2, vertical: 5, element: Some(Dark), master_rp: 160, field: Some((FieldKind::Miasma, 3))),
+    ab!(BloodPact, "blood_pact", "Patto di sangue", Support, 0, 0, (0, 0), vertical: 4, master_rp: 100, effect: fx(Status::Focus, 100, 4), recoil: 12),
+    // Cronomante
+    ab!(Tick, "tick", "Rintocco", Magic, 95, 5, (1, 4), vertical: 5, ct: -15),
+    ab!(Quicken, "quicken", "Accelerazione", Support, 0, 10, (0, 4), vertical: 5, master_rp: 120, effect: fx(Status::Haste, 100, 3)),
+    ab!(Stasis, "stasis", "Stasi", Support, 0, 12, (1, 4), aoe: 1, vertical: 5, master_rp: 120, effect: fx(Status::Slow, 80, 3)),
+    ab!(TimeTheft, "time_theft", "Furto di tempo", Magic, 80, 14, (1, 4), vertical: 5, master_rp: 150, ct: -45),
+    ab!(Rewind, "rewind", "Riavvolgere", Heal, 120, 13, (0, 4), vertical: 5, master_rp: 130, cleanse: true),
+    ab!(TimePush, "time_push", "Istante donato", Support, 0, 16, (1, 4), vertical: 5, master_rp: 160, ct: 45),
+    // Danzalame
+    ab!(BladeStep, "blade_step", "Passo di lama", Physical, 108, 4, (1, 2), vertical: 3),
+    ab!(Pirouette, "pirouette", "Piroetta", Physical, 95, 8, (0, 0), aoe: 1, master_rp: 110),
+    ab!(VeilDance, "veil_dance", "Danza del velo", Support, 0, 10, (0, 0), aoe: 1, vertical: 4, master_rp: 100, effect: fx(Status::Veil, 100, 3)),
+    ab!(IronDance, "iron_dance", "Danza del ferro", Support, 0, 12, (0, 0), aoe: 1, vertical: 4, master_rp: 130, effect: fx(Status::Fury, 100, 3)),
+    ab!(Flourish, "flourish", "Affondo teatrale", Physical, 120, 8, (1, 1), master_rp: 110, effect: fx(Status::Marked, 65, 3)),
+    ab!(GrandFinale, "grand_finale", "Gran finale", Physical, 62, 16, (1, 1), master_rp: 170, hits: 3, execute: true),
+    // Berserker
+    ab!(RagingBlow, "raging_blow", "Colpo furente", Physical, 155, 2, (1, 1), recoil: 6),
+    ab!(WarCry, "war_cry", "Urlo di guerra", Support, 0, 4, (0, 0), vertical: 4, master_rp: 80, effect: fx(Status::Fury, 100, 4)),
+    ab!(Groundbreaker, "groundbreaker", "Spaccaterra", Physical, 105, 10, (1, 2), aoe: 1, vertical: 3, element: Some(Earth), master_rp: 130),
+    ab!(Cleaver, "cleaver", "Mannaia", Physical, 135, 8, (1, 1), master_rp: 130, execute: true),
+    ab!(Bloodthirst, "bloodthirst", "Sete di sangue", Physical, 120, 8, (1, 1), drain: true, master_rp: 120),
+    ab!(BullRush, "bull_rush", "Carica del toro", Physical, 125, 8, (1, 2), master_rp: 120, push: 2),
+    // Artificiere
+    ab!(NailShot, "nail_shot", "Sparachiodi", Physical, 98, 0, (2, 5), vertical: 5, ranged: true, pierce: 30),
+    ab!(Snare, "snare", "Tagliole", Support, 0, 8, (1, 4), aoe: 1, vertical: 4, ranged: true, master_rp: 100, field: Some((FieldKind::Thorns, 4))),
+    ab!(SmokeBomb, "smoke_bomb", "Fumogeno", Support, 0, 8, (1, 4), aoe: 1, vertical: 5, ranged: true, master_rp: 100, effect: fx(Status::Blind, 60, 2), field: Some((FieldKind::Mist, 2))),
+    ab!(FireGrenade, "fire_grenade", "Granata incendiaria", Magic, 115, 12, (2, 4), aoe: 1, vertical: 5, element: Some(Fire), ranged: true, master_rp: 130, field: Some((FieldKind::Fire, 2))),
+    ab!(Harpoon, "harpoon", "Arpione", Physical, 95, 8, (2, 4), vertical: 5, ranged: true, master_rp: 110, push: -2),
+    ab!(ReactivePlate, "reactive_plate", "Corazza reattiva", Support, 0, 8, (0, 3), vertical: 4, master_rp: 100, effect: fx(Status::Aegis, 100, 4)),
+    // Tempestario
+    ab!(Gust, "gust", "Folata", Magic, 95, 5, (1, 4), vertical: 5, element: Some(Wind), push: 1),
+    ab!(Wave, "wave", "Onda", Magic, 110, 10, (1, 4), aoe: 1, vertical: 4, element: Some(Water), master_rp: 110, effect: fx(Status::Wet, 85, 3)),
+    ab!(Cyclone, "cyclone", "Ciclone", Magic, 120, 20, (2, 5), aoe: 2, vertical: 6, element: Some(Wind), master_rp: 160, push: 1),
+    ab!(Rain, "rain", "Pioggia", Support, 0, 8, (0, 5), aoe: 2, vertical: 7, element: Some(Water), master_rp: 90, effect: fx(Status::Wet, 95, 3)),
+    ab!(BallLightning, "ball_lightning", "Fulmine globulare", Magic, 150, 16, (2, 5), vertical: 7, element: Some(Thunder), master_rp: 150),
+    ab!(SeaMist, "sea_mist", "Bruma", Support, 0, 9, (0, 3), aoe: 1, vertical: 5, master_rp: 100, effect: fx(Status::Veil, 100, 2), field: Some((FieldKind::Mist, 3))),
+    // Oracolo
+    ab!(Omen, "omen", "Presagio", Magic, 95, 5, (1, 4), vertical: 5, element: Some(Holy), effect: fx(Status::Marked, 35, 2)),
+    ab!(Revelation, "revelation", "Rivelazione", Support, 0, 12, (0, 3), aoe: 1, vertical: 4, master_rp: 130, effect: fx(Status::Focus, 100, 3)),
+    ab!(FallingStar, "falling_star", "Stella cadente", Magic, 145, 18, (2, 5), aoe: 1, vertical: 7, element: Some(Holy), master_rp: 160),
+    ab!(FateVeil, "fate_veil", "Velo del fato", Support, 0, 8, (0, 3), aoe: 1, vertical: 4, master_rp: 100, effect: fx(Status::Veil, 100, 3)),
+    ab!(BlindingLight, "blinding_light", "Bagliore", Support, 0, 8, (1, 4), aoe: 1, vertical: 5, master_rp: 100, effect: fx(Status::Blind, 75, 3)),
+    ab!(Consecrate, "consecrate", "Consacrazione", Heal, 70, 16, (0, 3), aoe: 2, vertical: 5, master_rp: 150, field: Some((FieldKind::Holy, 2))),
+    // Consumabili della seconda serie
+    ab!(WaterFlask, "water_flask", "Otre d'acqua", Magic, 15, 0, (1, 4), aoe: 1, vertical: 4, element: Some(Water), fixed: true, effect: fx(Status::Wet, 100, 3)),
+    ab!(ShockOrb, "shock_orb", "Sfera folgorante", Magic, 40, 0, (1, 4), aoe: 1, vertical: 4, element: Some(Thunder), fixed: true),
+    ab!(GloomVial, "gloom_vial", "Fiala d'ombra", Magic, 35, 0, (1, 4), vertical: 4, element: Some(Dark), fixed: true, effect: fx(Status::Blight, 100, 3)),
+    ab!(SmokeFlask, "smoke_flask", "Fiasca di fumo", Support, 0, 0, (0, 4), aoe: 1, vertical: 4, effect: fx(Status::Blind, 50, 2), field: Some((FieldKind::Mist, 2))),
+    ab!(HolyWater, "holy_water", "Acqua benedetta", Heal, 25, 0, (0, 2), aoe: 1, vertical: 3, element: Some(Holy), fixed: true, cleanse: true, field: Some((FieldKind::Holy, 1))),
+    ab!(RageSerum, "rage_serum", "Siero di furia", Support, 0, 0, (0, 1), vertical: 3, effect: fx(Status::Fury, 100, 3)),
+    ab!(HourSand, "hour_sand", "Sabbia delle ore", Support, 0, 0, (1, 2), vertical: 3, ct: 50),
+    ab!(ThornSeed, "thorn_seed", "Semi di rovo", Support, 0, 0, (1, 4), aoe: 1, vertical: 4, element: Some(Earth), field: Some((FieldKind::Thorns, 3))),
 ];
 
 impl AbilityId {
-    pub const ALL: [AbilityId; 87] = {
-        let mut out = [AbilityId::Strike; 87];
+    pub const ALL: [AbilityId; 160] = {
+        let mut out = [AbilityId::Strike; 160];
         let mut i = 0;
-        while i < 87 {
+        while i < 160 {
             out[i] = TABLE[i].id;
             i += 1;
         }
@@ -397,6 +631,108 @@ impl AbilityId {
 
     pub fn from_key(key: &str) -> Option<AbilityId> {
         Self::ALL.into_iter().find(|a| a.key() == key)
+    }
+
+    /// Che cosa fa, in una riga: danni, elemento, status, campi, spinte.
+    pub fn describe(self) -> String {
+        let d = self.def();
+        let mut parts: Vec<String> = Vec::new();
+        let el = d.element.map_or(String::new(), |e| format!(" {}", e.of()));
+        match d.kind {
+            Kind::Physical | Kind::Magic => {
+                let k = if d.kind == Kind::Physical {
+                    "fisico"
+                } else {
+                    "magico"
+                };
+                let v = if d.fixed {
+                    format!("danno {k}{el} fisso {}", d.power)
+                } else {
+                    format!("danno {k}{el} {}%", d.power)
+                };
+                parts.push(if d.hits > 1 {
+                    format!("{v}, {} colpi", d.hits)
+                } else {
+                    v
+                });
+            }
+            Kind::Heal if d.revive => {
+                parts.push(format!("rianima un alleato con il {}% degli HP", d.power))
+            }
+            Kind::Heal => {
+                let what = if d.restore_mp { "MP" } else { "HP" };
+                parts.push(if d.fixed {
+                    format!("ripristina {} {what}", d.power)
+                } else {
+                    format!("cura {what}, potenza {}%", d.power)
+                });
+            }
+            Kind::Support => {}
+        }
+        if let Some(e) = d.effect {
+            parts.push(format!(
+                "{} {}% per {} ({})",
+                e.status.name(),
+                e.chance,
+                crate::gear::turns_text(e.duration),
+                e.status.describe()
+            ));
+        }
+        if d.cleanse {
+            parts.push("toglie gli status negativi".into());
+        }
+        if d.drain {
+            parts.push("recupera metà dei danni".into());
+        }
+        if d.pierce > 0 {
+            parts.push(format!("ignora il {}% della difesa", d.pierce));
+        }
+        if d.execute {
+            parts.push("danni +50% sotto il 30% degli HP".into());
+        }
+        if d.push > 0 {
+            parts.push(format!("respinge di {}", d.push));
+        } else if d.push < 0 {
+            parts.push(format!("attira di {}", -d.push));
+        }
+        if d.ct != 0 {
+            parts.push(format!("iniziativa {:+}", d.ct));
+        }
+        if d.mp_burn > 0 {
+            parts.push(format!("brucia {} MP", d.mp_burn));
+        }
+        if let Some((k, t)) = d.field {
+            parts.push(format!(
+                "lascia {} per {t} {}",
+                k.name().to_lowercase(),
+                if t == 1 { "giro" } else { "giri" }
+            ));
+        }
+        if let Some(e) = d.self_effect {
+            parts.push(format!(
+                "dà {} a chi la usa per {}",
+                e.status.name(),
+                crate::gear::turns_text(e.duration)
+            ));
+        }
+        if d.recoil > 0 {
+            parts.push(format!("costa il {}% dei propri HP", d.recoil));
+        }
+        parts.join(" · ")
+    }
+
+    /// Portata e area, per i suggerimenti.
+    pub fn reach_text(self) -> String {
+        let d = self.def();
+        let mut s = match (d.range_min, d.range_max) {
+            (0, 0) => "su di sé".to_string(),
+            (a, b) if a == b => format!("portata {a}"),
+            (a, b) => format!("portata {a}-{b}"),
+        };
+        if d.aoe > 0 {
+            s += &format!(", area {}", d.aoe);
+        }
+        s
     }
 
     /// Classe che insegna l'abilità (`None` per quelle universali).
@@ -416,6 +752,9 @@ mod tests {
         for (i, a) in TABLE.iter().enumerate() {
             assert_eq!(a.id as usize, i, "{}", a.name);
             assert_eq!(AbilityId::from_key(a.key), Some(a.id));
+            for b in &TABLE[i + 1..] {
+                assert_ne!(a.name, b.name);
+            }
         }
     }
 }

@@ -11,6 +11,7 @@ use tactica_core::{Action, Battle, BattleSetup};
 
 use crate::db::{self, RosterUnit, now};
 use crate::game::{MissionInfo, Player};
+use crate::nemesis::{self, Presence};
 use crate::protocol::{Mode, Reward, RpGain};
 use crate::wars::{self, WarInfo};
 use crate::{clans, seasons};
@@ -30,6 +31,9 @@ pub struct SeatOutcome {
     pub season_after: Option<i64>,
     pub clan_points: i64,
     pub rewards: Vec<Reward>,
+    pub materials: tactica_core::craft::Bundle,
+    /// Fatti da raccontare (nemesi).
+    pub news: Vec<String>,
 }
 
 /// Percentuali di monete ed esperienza di fine partita (impostazioni admin).
@@ -85,6 +89,7 @@ pub async fn save_match(
     season_days: i64,
     mission: Option<&MissionInfo>,
     war: Option<&WarInfo>,
+    nemesis: Option<&Presence>,
     rewards: Rewards,
 ) -> anyhow::Result<SavedMatch> {
     let winner = battle.winner().flatten();
@@ -93,7 +98,8 @@ pub async fn save_match(
         Some(_) => "loss",
         None => "draw",
     };
-    let mut tx = db.begin().await?;
+    let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
+    let mut dice = tactica_core::rng::Rng::new(crate::game::random_seed());
 
     let match_id = sqlx::query(
         "INSERT INTO matches (mode, seed, setup, actions, finished, winner_team, turns, biome,
@@ -235,14 +241,39 @@ pub async fn save_match(
         for &item in &loot {
             db::add_item(&mut tx, e.account_id, item, 1).await?;
         }
-        // Erbe per l'alchimia, a ogni partita.
-        let herbs = tactica_core::craft::herbs_reward(mr == MatchResult::Win);
-        crate::craft::add_materials(
-            &mut tx,
-            e.account_id,
-            &vec![(tactica_core::craft::Material::Herbs, herbs)],
-        )
-        .await?;
+        // Materiali per la bottega, a ogni partita.
+        let level = players[i]
+            .units
+            .iter()
+            .map(|&u| battle.units[u].level)
+            .max()
+            .unwrap_or(1);
+        let trophy = battle
+            .units
+            .iter()
+            .any(|u| u.team != team && u.elite && !u.is_active());
+        let materials =
+            tactica_core::craft::battle_materials(&mut dice, mr == MatchResult::Win, level, trophy);
+        crate::craft::add_materials(&mut tx, e.account_id, &materials).await?;
+        // Nemesi: solo contro l'IA.
+        let (news, bounty) = if matches!(mode, Mode::Pve | Mode::Coop | Mode::Campaign) {
+            nemesis::after_match(
+                &mut tx,
+                e.account_id,
+                r,
+                battle,
+                &players[i].units,
+                nemesis,
+                &mut dice,
+            )
+            .await?
+        } else {
+            (Vec::new(), 0)
+        };
+        if bounty > 0 {
+            crate::goods::earn(&mut tx, e.account_id, bounty).await?;
+            coins += bounty;
+        }
         sqlx::query(
             "INSERT INTO match_players (match_id, team, account_id, result, elo_before, elo_after,
                                         coins, loot, season_id, clan_id, season_before, season_after)
@@ -274,6 +305,8 @@ pub async fn save_match(
             season_after,
             clan_points,
             rewards: Vec::new(),
+            materials,
+            news,
         });
     }
 
@@ -306,8 +339,8 @@ pub async fn save_match(
         sqlx::query(
             "INSERT INTO match_units (match_id, unit, team, account_id, roster_id, class,
                 level_start, level_end, survived, damage_dealt, damage_taken, healing_done,
-                kills, actions, misses, violations, xp_gained)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                kills, actions, misses, violations, xp_gained, name)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(match_id)
         .bind(i as i64)
@@ -326,6 +359,7 @@ pub async fn save_match(
         .bind(u.tally.misses)
         .bind(u.tally.violations)
         .bind(progressed.tally.xp_gained)
+        .bind(&u.name)
         .execute(&mut *tx)
         .await?;
 
@@ -375,8 +409,25 @@ pub async fn save_match(
                     mastered_now,
                 });
             }
+            // Maestria nella classe con cui ha combattuto.
+            let points = tactica_core::job::points_award(
+                u.tally.actions,
+                match_result(result(u.team)) == MatchResult::Win,
+            );
+            let job = crate::jobs::award(&mut tx, rid, su.class, points as i64).await?;
+            if job.rank > job.rank_before {
+                crate::achievements::peak(&mut tx, acc, "job_rank", job.rank as i64).await?;
+                crate::achievements::peak(
+                    &mut tx,
+                    acc,
+                    &format!("job_rank:{}", su.class.key()),
+                    job.rank as i64,
+                )
+                .await?;
+            }
             if let Some(out) = out[o].as_mut() {
                 out.rewards.push(Reward {
+                    job: Some(job),
                     roster_id: rid,
                     name: u.name.clone(),
                     level_before: level_start,

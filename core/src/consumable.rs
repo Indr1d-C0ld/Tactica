@@ -48,7 +48,7 @@ macro_rules! cons {
     };
 }
 
-pub static CONSUMABLES: [ConsumableDef; 34] = [
+pub static CONSUMABLES: [ConsumableDef; 58] = [
     // Pozioni e preparati
     cons!(
         "pozione",
@@ -341,6 +341,224 @@ pub static CONSUMABLES: [ConsumableDef; 34] = [
         ""
     ),
     cons!("p_voto", "Pergamena del Voto", Vow, true, Uncommon, 100, ""),
+    // Seconda serie: preparati
+    cons!(
+        "otre",
+        "Otre d'acqua",
+        WaterFlask,
+        false,
+        Common,
+        45,
+        "Si lancia: bagna un'area. Il fulmine e il ghiaccio fanno il resto."
+    ),
+    cons!(
+        "sfera",
+        "Sfera folgorante",
+        ShockOrb,
+        false,
+        Uncommon,
+        100,
+        "Si lancia: fulmine su un'area."
+    ),
+    cons!(
+        "ombra",
+        "Fiala d'ombra",
+        GloomVial,
+        false,
+        Rare,
+        130,
+        "Si lancia: ombra e Maleficio (cure dimezzate)."
+    ),
+    cons!(
+        "fumo",
+        "Fiasca di fumo",
+        SmokeFlask,
+        false,
+        Uncommon,
+        80,
+        "Si lancia: bruma che nasconde e Cecità."
+    ),
+    cons!(
+        "benedetta",
+        "Acqua benedetta",
+        HolyWater,
+        false,
+        Rare,
+        160,
+        "Cura e purifica un'area, e lascia terreno sacro."
+    ),
+    cons!(
+        "siero",
+        "Siero di furia",
+        RageSerum,
+        false,
+        Uncommon,
+        90,
+        "Furia: più danni dati e un po' di più subiti."
+    ),
+    cons!(
+        "sabbia",
+        "Sabbia delle ore",
+        HourSand,
+        false,
+        Epic,
+        320,
+        "Un alleato vicino agisce molto prima."
+    ),
+    cons!(
+        "rovo",
+        "Semi di rovo",
+        ThornSeed,
+        false,
+        Common,
+        55,
+        "Si lancia: rovi che pungono chi li attraversa."
+    ),
+    // Seconda serie: pergamene
+    cons!(
+        "p_torrente",
+        "Pergamena del Torrente",
+        Torrent,
+        true,
+        Uncommon,
+        120,
+        ""
+    ),
+    cons!(
+        "p_pioggia",
+        "Pergamena della Pioggia",
+        Rain,
+        true,
+        Common,
+        70,
+        ""
+    ),
+    cons!(
+        "p_ciclone",
+        "Pergamena del Ciclone",
+        Cyclone,
+        true,
+        Epic,
+        300,
+        ""
+    ),
+    cons!(
+        "p_globo",
+        "Pergamena del Fulmine globulare",
+        BallLightning,
+        true,
+        Rare,
+        200,
+        ""
+    ),
+    cons!(
+        "p_stella",
+        "Pergamena della Stella cadente",
+        FallingStar,
+        true,
+        Rare,
+        220,
+        ""
+    ),
+    cons!(
+        "p_consacra",
+        "Pergamena della Consacrazione",
+        Consecrate,
+        true,
+        Rare,
+        200,
+        ""
+    ),
+    cons!(
+        "p_velo",
+        "Pergamena del Velo",
+        FateVeil,
+        true,
+        Uncommon,
+        100,
+        ""
+    ),
+    cons!(
+        "p_bagliore",
+        "Pergamena del Bagliore",
+        BlindingLight,
+        true,
+        Uncommon,
+        110,
+        ""
+    ),
+    cons!(
+        "p_malia",
+        "Pergamena della Malia",
+        Curse,
+        true,
+        Uncommon,
+        110,
+        ""
+    ),
+    cons!(
+        "p_condanna",
+        "Pergamena della Condanna",
+        DoomCall,
+        true,
+        Epic,
+        360,
+        ""
+    ),
+    cons!(
+        "p_miasma",
+        "Pergamena del Miasma",
+        Miasma,
+        true,
+        Rare,
+        180,
+        ""
+    ),
+    cons!(
+        "p_ore",
+        "Pergamena delle Ore rubate",
+        TimeTheft,
+        true,
+        Rare,
+        190,
+        ""
+    ),
+    cons!(
+        "p_frana",
+        "Pergamena della Frana",
+        Landslide,
+        true,
+        Uncommon,
+        120,
+        ""
+    ),
+    cons!(
+        "p_terremoto",
+        "Pergamena del Terremoto",
+        Earthquake,
+        true,
+        Epic,
+        300,
+        ""
+    ),
+    cons!(
+        "p_rovi",
+        "Pergamena dei Rovi",
+        Brambles,
+        true,
+        Common,
+        70,
+        ""
+    ),
+    cons!(
+        "p_abisso",
+        "Pergamena dello Spirito dell'abisso",
+        AbyssSpirit,
+        true,
+        Epic,
+        340,
+        ""
+    ),
 ];
 
 const ROMAN: [&str; TIERS] = ["I", "II", "III", "IV", "V", "VI"];
@@ -431,7 +649,12 @@ impl Consumable {
         let value = match d.ability {
             AbilityId::Potion => format!(" (+{amount} HP)"),
             AbilityId::Ether => format!(" (+{amount} MP)"),
-            AbilityId::FireBomb | AbilityId::FrostVial => format!(" ({amount} danni)"),
+            AbilityId::HolyWater => format!(" (+{amount} HP)"),
+            AbilityId::FireBomb
+            | AbilityId::FrostVial
+            | AbilityId::WaterFlask
+            | AbilityId::ShockOrb
+            | AbilityId::GloomVial => format!(" ({amount} danni)"),
             AbilityId::Revive => format!(" (con il {}% degli HP)", ab.power),
             _ => String::new(),
         };
@@ -461,7 +684,7 @@ pub fn roll(rng: &mut crate::rng::Rng, rarity: Rarity, tier: u8) -> Consumable {
         if !pool.is_empty() {
             let kind = pool[rng.below(pool.len() as u32) as usize];
             // Un leggendario diventa un epico di qualità superiore.
-            let bump = if rarity == Rarity::Legendary { 1 } else { 0 };
+            let bump = (rarity >= Rarity::Legendary) as u8;
             return Consumable {
                 kind,
                 tier: (tier + bump).min(TIERS as u8 - 1),

@@ -239,7 +239,7 @@ pub async fn create(
         return Err(ApiError::bad_request("sigla: da 2 a 5 lettere o cifre"));
     }
     let motto: String = c.motto.trim().chars().take(80).collect();
-    let mut tx = s.db.begin().await?;
+    let mut tx = s.db.begin_with("BEGIN IMMEDIATE").await?;
     if membership(&mut tx, user.id).await?.is_some() {
         return Err(ApiError::conflict("fai già parte di un clan"));
     }
@@ -290,7 +290,7 @@ pub async fn join(
     Path(tag): Path<String>,
 ) -> ApiResult<Json<ClanDetail>> {
     let (clan, open) = clan_id_by_tag(&s.db, &tag).await?;
-    let mut tx = s.db.begin().await?;
+    let mut tx = s.db.begin_with("BEGIN IMMEDIATE").await?;
     if membership(&mut tx, user.id).await?.is_some() {
         return Err(ApiError::conflict("fai già parte di un clan"));
     }
@@ -332,7 +332,7 @@ pub async fn join(
 /// (preferendo gli ufficiali); se non resta nessuno il clan si scioglie.
 pub async fn leave(State(s): State<AppState>, user: AuthUser) -> ApiResult<()> {
     let m = my_clan(&s, &user).await?;
-    let mut tx = s.db.begin().await?;
+    let mut tx = s.db.begin_with("BEGIN IMMEDIATE").await?;
     sqlx::query("DELETE FROM clan_members WHERE account_id = ?")
         .bind(user.id)
         .execute(&mut *tx)
@@ -447,7 +447,7 @@ pub async fn set_role(
         return Err(ApiError::bad_request("ruolo: leader, officer o member"));
     }
     let target = account_by_name(&s.db, &t.username).await?;
-    let mut tx = s.db.begin().await?;
+    let mut tx = s.db.begin_with("BEGIN IMMEDIATE").await?;
     let n = sqlx::query("UPDATE clan_members SET role = ? WHERE account_id = ? AND clan_id = ?")
         .bind(&role)
         .bind(target)

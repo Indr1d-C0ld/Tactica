@@ -235,7 +235,7 @@ pub async fn create(
     if !(2..=MAX_CLANS).contains(&c.max_clans) {
         return Err(ApiError::bad_request(format!("da 2 a {MAX_CLANS} clan")));
     }
-    let mut tx = s.db.begin().await?;
+    let mut tx = s.db.begin_with("BEGIN IMMEDIATE").await?;
     let id = sqlx::query(
         "INSERT INTO tournaments (name, creator_clan, max_clans, status, created_at, updated_at, match_hours)
          VALUES (?, ?, ?, 'signup', ?, ?, ?)",
@@ -276,7 +276,7 @@ pub async fn join(
     Path(id): Path<i64>,
 ) -> ApiResult<Json<Detail>> {
     let me = captain(&s, &user).await?;
-    let mut tx = s.db.begin().await?;
+    let mut tx = s.db.begin_with("BEGIN IMMEDIATE").await?;
     let (status, max, _) = status_of(&mut tx, id).await?;
     if status != "signup" {
         return Err(ApiError::conflict("le iscrizioni sono chiuse"));
@@ -358,7 +358,7 @@ pub async fn start(
     Path(id): Path<i64>,
 ) -> ApiResult<Json<Detail>> {
     let me = captain(&s, &user).await?;
-    let mut tx = s.db.begin().await?;
+    let mut tx = s.db.begin_with("BEGIN IMMEDIATE").await?;
     let (status, _, creator) = status_of(&mut tx, id).await?;
     if creator != Some(me.clan_id) {
         return Err(forbidden(
@@ -742,7 +742,7 @@ pub async fn expire_due(s: &AppState) -> anyhow::Result<usize> {
             _ if rb > ra => b,
             _ => a,
         };
-        let mut tx = s.db.begin().await?;
+        let mut tx = s.db.begin_with("BEGIN IMMEDIATE").await?;
         if decide(&mut tx, tid, round, slot, winner, "forfeit").await? {
             decided += 1;
             tracing::info!(

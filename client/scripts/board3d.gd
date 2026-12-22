@@ -16,14 +16,18 @@ var _decor_rects: Dictionary = {}
 var _biome := "meadow"
 var OVERLAY_TEX: Texture2D = Art.tex("terrain")
 const ANIM_SHADER := preload("res://shaders/animated_tile.gdshader")
-var VFX_TEX: Texture2D = Art.tex("vfx")
-## Lato di una cella degli effetti (32 per i generati, 64 per PixelLab) e
-## fotogrammi pieni di ogni riga (calcolati dall'atlante).
-var VFX_CELL := 32.0
-var _vfx_len := {}
-const VFX_ROWS := ["slash", "arrow", "impact", "fire", "ice", "thunder", "holy", "heal", "buff", "debuff", "poison", "drain"]
-const VFX_LEN := {"slash": 4, "arrow": 1, "impact": 4, "fire": 6, "ice": 5, "thunder": 4, "holy": 5, "heal": 6,
-	"buff": 5, "debuff": 5, "poison": 6, "drain": 5}
+## Effetti in pixel art: la tela la disegna il motore Rust (client-ext/src/fx.rs).
+var fx := TacticaFx.new()
+var _fx_origin := Vector2.INF
+var _fx_mag := 0
+var _aura_t := 0.0
+## Campi sulle caselle (fiamme, ghiaccio, bruma...): atlante animato.
+const FIELD_ORDER := ["Fire", "Ice", "Mist", "Miasma", "Holy", "Thorns"]
+var _field_tex: Texture2D
+var _field_frames := 8
+var _field_mesh := ImmediateMesh.new()
+var _field_mat := StandardMaterial3D.new()
+var _field_nodes: Array = []
 
 ## Pixel dello schermo per unità di mondo a ingrandimento 1: la diagonale di una
 ## casella è larga 32 pixel.
@@ -37,8 +41,14 @@ const DIR_VEC := {"N": Vector3(0, 0, -1), "E": Vector3(1, 0, 0), "S": Vector3(0,
 const STATUS_COLORS := {
 	"poison": Color(0.45, 0.85, 0.3), "sleep": Color(0.55, 0.65, 1.0), "silence": Color(0.95, 0.95, 0.95),
 	"slow": Color(0.7, 0.5, 0.3), "root": Color(0.25, 0.55, 0.25), "haste": Color(1.0, 0.85, 0.2),
-	"aegis": Color(0.4, 0.9, 1.0), "regen": Color(1.0, 0.55, 0.75),
+	"aegis": Color(0.4, 0.9, 1.0), "regen": Color(1.0, 0.55, 0.75), "burden": Color(0.55, 0.45, 0.4),
+	"flight": Color(0.75, 1.0, 0.9), "burn": Color(1.0, 0.45, 0.15), "wet": Color(0.25, 0.6, 1.0),
+	"frozen": Color(0.65, 0.95, 1.0), "blind": Color(0.4, 0.3, 0.5), "fury": Color(1.0, 0.2, 0.2),
+	"weak": Color(0.6, 0.6, 0.65), "broken": Color(0.8, 0.75, 0.6), "marked": Color(1.0, 0.3, 0.5),
+	"veil": Color(0.8, 0.6, 1.0), "focus": Color(0.95, 0.5, 1.0), "doom": Color(0.6, 0.1, 0.8),
+	"blight": Color(0.5, 0.6, 0.15), "shadow": Color(0.35, 0.3, 0.55),
 }
+const WALK := 5.5  # caselle al secondo
 const PITCH_MIN := 20.0
 const PITCH_MAX := 70.0
 const MAG_MAX := 4
@@ -55,7 +65,8 @@ var hover := Vector2i(-1, -1)
 var time := 0.0
 var anim := {}
 var floats: Array = []
-var _fx: Array = []
+## Fumetti sopra le unità: {unit, text, t, until}.
+var bubbles: Array = []
 
 var yaw := 45.0
 var yaw_target := 45.0
@@ -100,10 +111,14 @@ var loot: Array = []:
 		loot = value
 		_sync_loot()
 var _loot_nodes: Array = []
+## Campi attivi, dallo snapshot: [{pos, kind, turns}].
+var fields: Array = []:
+	set(value):
+		fields = value
+		_sync_fields()
 
 
 func _ready() -> void:
-	_measure_vfx()
 	var f := FileAccess.open("res://assets/decor.json", FileAccess.READ)
 	if f != null:
 		_decor_rects = JSON.parse_string(f.get_as_text())
@@ -143,27 +158,22 @@ func _ready() -> void:
 	_overlay.material_override = _overlay_mat
 	add_child(_overlay)
 	add_child(_decor)
+	var fa: Dictionary = TacticaFx.field_atlas()
+	_field_tex = ImageTexture.create_from_image(fa["image"])
+	_field_frames = int(fa["frames"])
+	_field_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_field_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_field_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	_field_mat.albedo_texture = _field_tex
+	_field_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
+	var ground := MeshInstance3D.new()
+	ground.mesh = _field_mesh
+	ground.material_override = _field_mat
+	add_child(ground)
 
 	_arrow = _sprite(OVERLAY_TEX, Rect2(64, 192, 32, 32))
 	_arrow.visible = false
 	add_child(_arrow)
-
-
-## Dimensione delle celle e numero di fotogrammi non vuoti per ogni effetto.
-func _measure_vfx() -> void:
-	VFX_CELL = VFX_TEX.get_height() / float(VFX_ROWS.size())
-	var img := VFX_TEX.get_image()
-	if img == null:
-		return
-	if img.is_compressed():
-		img.decompress()
-	var c := int(VFX_CELL)
-	for r in VFX_ROWS.size():
-		var n := 0
-		for f in int(img.get_width() / c):
-			if not img.get_region(Rect2i(f * c, r * c, c, c)).is_invisible():
-				n = f + 1
-		_vfx_len[VFX_ROWS[r]] = maxi(1, n)
 
 
 func _sprite(tex: Texture2D, region: Rect2) -> Sprite3D:
@@ -645,7 +655,8 @@ func _sync_loot() -> void:
 		var off := Vector3(0.18 * k - 0.1, 0.0, 0.12 * k)
 		s.set_meta("base", tile_top(p) + off)
 		s.set_meta("phase", float(p.x * 7 + p.y * 3 + k))
-		s.set_meta("glow", rarity in ["epic", "legendary"])
+		s.set_meta("glow", rarity in ["epic", "legendary", "mythic"])
+		s.set_meta("rank", maxi(0, Items.RARITY_ORDER.find(rarity)))
 		s.position = tile_top(p)
 		# Scintilla del colore della rarità sopra il sacchetto.
 		var sp := Sprite3D.new()
@@ -672,72 +683,121 @@ func _animate_loot() -> void:
 			sp.modulate = Color(g, g, g)
 
 
+# ------------------------------------------------------------------ campi
+
+func _sync_fields() -> void:
+	for n in _field_nodes:
+		(n["sprite"] as Node).queue_free()
+	_field_nodes.clear()
+	if not is_inside_tree() or tiles.is_empty():
+		return
+	for f in fields:
+		var p := Vector2i(int(f["pos"]["x"]), int(f["pos"]["y"]))
+		var row := FIELD_ORDER.find(str(f["kind"]))
+		if row < 0 or not in_bounds(p):
+			continue
+		var s := _sprite(_field_tex, Rect2(_field_frames * 32, row * 40, 32, 40))
+		s.alpha_cut = SpriteBase3D.ALPHA_CUT_DISCARD
+		s.render_priority = 4
+		add_child(s)
+		_field_nodes.append({"sprite": s, "row": row, "tile": p, "phase": _tile_hash(p.x, p.y, 3) % _field_frames})
+
+
+## Il suolo dei campi sul terreno e, in piedi, fiamme, bruma e rovi.
+func _draw_fields() -> void:
+	_field_mesh.clear_surfaces()
+	if _field_nodes.is_empty():
+		return
+	var turn := deg_to_rad(maxi(0, _view_q) * 90.0)
+	var sz := Vector2(_field_tex.get_size())
+	_field_mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLES)
+	for n in _field_nodes:
+		var f: int = (int(time * 9.0) + int(n["phase"])) % _field_frames
+		var row: int = n["row"]
+		var at := tile_top(n["tile"]) + Vector3(0, 0.012, 0)
+		var pts := []
+		for c in [Vector3(-0.5, 0, -0.5), Vector3(0.5, 0, -0.5), Vector3(0.5, 0, 0.5), Vector3(-0.5, 0, 0.5)]:
+			pts.append(at + (c as Vector3).rotated(Vector3.UP, turn))
+		var o := Vector2(f * 32, row * 40 + 24)
+		var uv := [o + Vector2(16, 0), o + Vector2(32, 8), o + Vector2(16, 16), o + Vector2(0, 8)]
+		for i in [0, 1, 2, 0, 2, 3]:
+			_field_mesh.surface_set_uv(uv[i] / sz)
+			_field_mesh.surface_add_vertex(pts[i])
+		var s: Sprite3D = n["sprite"]
+		s.region_rect = Rect2((_field_frames + f) * 32, row * 40, 32, 40)
+		s.scale.y = _stretch()
+		# Il disegno arriva otto pixel sotto il centro della casella: si porta
+		# avanti di altrettanto, così copre i piedi di chi ci sta dentro.
+		var toward := cam.global_transform.basis.z
+		toward.y = 0.0
+		s.position = _stand(tile_top(n["tile"]) + toward.normalized() * 0.5, 40.0)
+	_field_mesh.surface_end()
+
+
 # ------------------------------------------------------------------ effetti
 
-func _fx_sprite(kind: String) -> Sprite3D:
-	var c := VFX_CELL
-	var s := _sprite(VFX_TEX, Rect2(0, VFX_ROWS.find(kind) * c, c, c))
-	# Gli effetti PixelLab sono più fini: stessa ampiezza a schermo, pixel più piccoli.
-	s.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	s.render_priority = 2
-	s.no_depth_test = true
-	add_child(s)
-	return s
+## Punto del mondo sulla tela degli effetti (che ha i pixel della scena, non
+## dello schermo ingrandito).
+func _fx_at(world: Vector3) -> Vector2:
+	return screen_of(world) / mag
 
 
-## Effetto animato su una casella (`delay` in secondi).
-func effect(kind: String, tile: Vector2i, delay := 0.0) -> void:
-	if not in_bounds(tile) or not (kind in VFX_ROWS):
-		return
-	var s := _fx_sprite(kind)
-	s.visible = false
-	s.position = tile_top(tile) + Vector3(0, 0.75, 0)
-	_fx.append({"sprite": s, "kind": kind, "t": -delay, "fps": 12.0})
+func _feet(unit: int) -> Vector2:
+	return _fx_at(_nodes[unit]["pos"] as Vector3) if _nodes.has(unit) else Vector2.ZERO
 
 
-## Abilità: proiettile da chi agisce (se a distanza) ed effetto su bersaglio e area.
-func cast(user: int, fx: String, projectile: bool, target: Vector2i, aoe: int) -> void:
-	var delay := 0.0
-	if projectile and _nodes.has(user):
-		var from: Vector3 = (_nodes[user]["pos"] as Vector3) + Vector3(0, 0.9, 0)
-		var to := tile_top(target) + Vector3(0, 0.75, 0)
-		var s := _fx_sprite("arrow")
-		s.position = from
-		var screen_dx := screen_of(to).x - screen_of(from).x
-		s.flip_h = screen_dx < 0
-		_fx.append({"sprite": s, "kind": "arrow", "t": 0.0, "from": from, "to": to, "dur": 0.28})
-		delay = 0.28
-	for y in range(target.y - aoe, target.y + aoe + 1):
-		for x in range(target.x - aoe, target.x + aoe + 1):
-			var p := Vector2i(x, y)
-			if absi(p.x - target.x) + absi(p.y - target.y) <= aoe:
-				effect(fx, p, delay + 0.05 * (absi(p.x - target.x) + absi(p.y - target.y)))
+## Abilità in scena: cerchio, proiettile ed effetto sull'area. Restituisce i
+## secondi fino al colpo.
+func cast(user: int, ability: String, target: Vector2i, aoe: int, delay := 0.0) -> float:
+	var at := PackedVector2Array([_fx_at(tile_top(target))])
+	for d in range(1, aoe + 1):
+		for y in range(target.y - d, target.y + d + 1):
+			for x in range(target.x - d, target.x + d + 1):
+				var p := Vector2i(x, y)
+				if absi(p.x - target.x) + absi(p.y - target.y) == d and in_bounds(p):
+					at.append(_fx_at(tile_top(p)))
+	return fx.cast(ability, _feet(user), at, delay)
+
+
+## Effetto singolo su una casella (vedi `TacticaFx.effect`).
+func effect(name: String, hue: String, tile: Vector2i, tier := 1, delay := 0.0) -> void:
+	if in_bounds(tile):
+		fx.effect(name, hue, tier, _fx_at(tile_top(tile)), delay)
+
+
+func status_effect(variant: String, tile: Vector2i, delay := 0.0) -> void:
+	if in_bounds(tile):
+		fx.status(variant, _fx_at(tile_top(tile)), delay)
+
+
+func combo_effect(variant: String, tile: Vector2i, delay := 0.0) -> void:
+	if in_bounds(tile):
+		fx.combo(variant, _fx_at(tile_top(tile)), delay)
 
 
 func _update_fx(delta: float) -> void:
-	for e in _fx:
-		e["t"] += delta
-		var s: Sprite3D = e["sprite"]
-		if e["kind"] == "arrow":
-			var k := clampf(float(e["t"]) / float(e["dur"]), 0.0, 1.0)
-			var from: Vector3 = e["from"]
-			var to: Vector3 = e["to"]
-			s.position = from.lerp(to, k) + Vector3(0, sin(PI * k) * 0.6, 0)
-			e["done"] = k >= 1.0
-			continue
-		if float(e["t"]) < 0.0:
-			continue
-		s.visible = true
-		var f := int(float(e["t"]) * float(e["fps"]))
-		var n: int = _vfx_len.get(e["kind"], VFX_LEN[e["kind"]])
-		if f >= n:
-			e["done"] = true
-			continue
-		s.region_rect = Rect2(f * VFX_CELL, VFX_ROWS.find(e["kind"]) * VFX_CELL, VFX_CELL, VFX_CELL)
-	for e in _fx:
-		if e.get("done", false):
-			(e["sprite"] as Node).queue_free()
-	_fx = _fx.filter(func(e: Dictionary) -> bool: return not e.get("done", false))
+	if _fx_mag != mag:
+		_fx_mag = mag
+		_fx_origin = Vector2.INF
+	fx.resize(maxi(1, ceili(vp_size.x / mag)), maxi(1, ceili(vp_size.y / mag)))
+	# Se la telecamera si muove, quel che è in corso la segue.
+	var o := _fx_at(Vector3.ZERO)
+	if _fx_origin != Vector2.INF and o.distance_to(_fx_origin) > 0.01:
+		fx.shift(o - _fx_origin)
+	_fx_origin = o
+	_aura_t -= delta
+	if _aura_t <= 0.0:
+		_aura_t = 0.1
+		var list := []
+		for i in _nodes:
+			var u: Dictionary = _nodes[i]["unit"]
+			if bool(u["active"]):
+				for st in u.get("statuses", []):
+					list.append([str(st["key"]), _feet(i)])
+		for s in _loot_nodes:
+			list.append(["loot%d" % int((s as Node).get_meta("rank")), _fx_at((s as Node).get_meta("base"))])
+		fx.set_auras(list)
+	fx.step(delta)
 
 
 ## Percorso a passi di una casella (BFS sull'altezza superabile); se non c'è, salto diretto.
@@ -763,6 +823,82 @@ func _grid_path(a: Vector2i, b: Vector2i, jump: int) -> Array[Vector2i]:
 	return out
 
 
+## Slancio di chi agisce: `lunge` (affondo verso la casella e ritorno), `leap`
+## (balzo fin lì e ritorno), `recoil` (contraccolpo di chi è colpito).
+func gesture(unit: int, kind: String, toward: Vector2i, delay := 0.0) -> void:
+	if not _nodes.has(unit) or not in_bounds(toward):
+		return
+	var d: Vector3 = tile_top(toward) - (_nodes[unit]["pos"] as Vector3)
+	var dur: float = {"lunge": 0.34, "leap": 0.75, "recoil": 0.22}.get(kind, 0.3)
+	_nodes[unit]["gesture"] = {"kind": kind, "d": d, "t": -delay, "dur": dur}
+
+
+func _gesture_offset(node: Dictionary, delta: float) -> Vector3:
+	if not node.has("gesture"):
+		return Vector3.ZERO
+	var g: Dictionary = node["gesture"]
+	g["t"] += delta
+	var k: float = float(g["t"]) / float(g["dur"])
+	if k < 0.0:
+		return Vector3.ZERO
+	if k >= 1.0:
+		node.erase("gesture")
+		return Vector3.ZERO
+	var d: Vector3 = g["d"]
+	var flat := Vector3(d.x, 0, d.z)
+	match str(g["kind"]):
+		"leap":
+			# Sale, piomba sul bersaglio a metà e torna indietro.
+			var there := clampf(k * 2.0, 0.0, 1.0) if k < 0.5 else 1.0 - clampf((k - 0.55) / 0.45, 0.0, 1.0)
+			var up := sin(PI * clampf(k * 2.0, 0.0, 1.0)) * 2.4 if k < 0.5 else sin(PI * clampf((k - 0.5) * 2.0, 0.0, 1.0)) * 0.9
+			return d * there * 0.8 + Vector3(0, up, 0)
+		"recoil":
+			return -flat.normalized() * sin(PI * k) * 0.16
+	# Affondo: piccola rincorsa, scatto, ritorno.
+	var push := -0.14 * sin(PI * k / 0.3) if k < 0.3 else sin(PI * (k - 0.3) / 0.7) * 0.5
+	return flat.normalized() * push
+
+
+## Lampo bianco sull'unità colpita.
+func flash(unit: int, delay := 0.0) -> void:
+	if _nodes.has(unit):
+		_nodes[unit]["flash"] = time + delay
+
+
+## La barra degli HP scende quando il colpo arriva, non prima.
+func hold_hp(unit: int, hp: int, delay: float) -> void:
+	if _nodes.has(unit):
+		var q: Array = _nodes[unit].get("hp_queue", [])
+		q.append([time + delay, hp])
+		_nodes[unit]["hp_queue"] = q
+
+
+## Chi si muove aspetta (una spinta arriva quando arriva il colpo). `slide`:
+## scivola dritto invece di camminare.
+func hold_move(unit: int, delay: float, slide := false) -> void:
+	if not _nodes.has(unit):
+		return
+	_nodes[unit]["wait"] = time + delay
+	if slide:
+		_nodes[unit]["path"] = []
+
+
+## Chi va KO cade quando il colpo arriva.
+func hold_ko(unit: int, delay: float) -> void:
+	if _nodes.has(unit):
+		_nodes[unit]["ko_at"] = time + delay
+
+
+## Secondi che servono all'unità per arrivare in fondo al percorso.
+func walk_time(unit: int) -> float:
+	return (_nodes[unit].get("path", []) as Array).size() / WALK if _nodes.has(unit) else 0.0
+
+
+func say(unit: int, text: String, delay := 0.0, secs := 2.6) -> void:
+	bubbles = bubbles.filter(func(b: Dictionary) -> bool: return int(b["unit"]) != unit)
+	bubbles.append({"unit": unit, "text": text, "t": -delay, "until": secs})
+
+
 func play(unit: int, kind: String, duration := 0.45) -> void:
 	if not anim.has(unit):
 		anim[unit] = {}
@@ -773,10 +909,11 @@ func _anim_on(unit: int, kind: String) -> bool:
 	return anim.has(unit) and anim[unit].get(kind, 0.0) > time
 
 
-func add_float(p: Vector2i, text: String, color: Color) -> void:
+func add_float(p: Vector2i, text: String, color: Color, delay := 0.0, big := false) -> void:
 	if not in_bounds(p):
 		return
-	floats.append({"tile": p, "world": tile_top(p) + Vector3(0, 1.9, 0), "text": text, "color": color, "t": 0.0})
+	floats.append({"tile": p, "world": tile_top(p) + Vector3(0, 1.9, 0), "text": text, "color": color,
+		"t": -delay, "big": big})
 
 
 func _process(delta: float) -> void:
@@ -804,12 +941,14 @@ func _process(delta: float) -> void:
 		var walking := false
 		var walk_dir := Vector3.ZERO
 		var path: Array = node.get("path", [])
-		if not path.is_empty():
+		if time < float(node.get("wait", -1.0)):
+			pass
+		elif not path.is_empty():
 			walking = true
 			var from: Vector3 = node["seg_from"]
 			var to: Vector3 = path[0]
 			walk_dir = Vector3(to.x - from.x, 0, to.z - from.z).normalized()
-			var t: float = float(node["seg_t"]) + delta * 5.0
+			var t: float = float(node["seg_t"]) + delta * WALK
 			if t >= 1.0:
 				pos = to
 				path.pop_front()
@@ -821,10 +960,11 @@ func _process(delta: float) -> void:
 				pos.y = lerpf(from.y, to.y, t) + sin(PI * t) * (0.12 + 0.6 * absf(to.y - from.y))
 				node["seg_t"] = t
 		else:
-			pos = pos.move_toward(target, delta * 6.0)
+			pos = pos.move_toward(target, delta * 9.0)
 		node["pos"] = pos
+		var off := _gesture_offset(node, delta)
 		var s: Sprite3D = node["sprite"]
-		var ko := str(u["condition"]) == "Defeated"
+		var ko := str(u["condition"]) == "Defeated" and time >= float(node.get("ko_at", -1.0))
 		var d: Vector3 = walk_dir if walking else DIR_VEC.get(str(u["facing"]), Vector3(1, 0, 0))
 		var front := d.dot(toward) >= 0.0
 		var frame: String
@@ -844,9 +984,18 @@ func _process(delta: float) -> void:
 			s.modulate = Color(1, 0.45, 0.45)
 		else:
 			s.modulate = Color(1, 1, 1, 0.7 if ko else 1.0)
+		var lit: float = time - float(node.get("flash", -9.0))
+		if lit >= 0.0 and lit < 0.12:
+			s.modulate = Color(6, 6, 6)
+		elif not ko and _has_status(u, "frozen"):
+			s.modulate = Color(0.6, 0.85, 1.3)
+		elif not ko and _has_status(u, "shadow"):
+			s.modulate = Color(0.5, 0.45, 0.8, 0.75)
+		if not ko and _has_status(u, "flight"):
+			off.y += 0.35 + 0.08 * sin(time * 3.0 + i)
 		s.scale.y = _stretch()
 		# Due pixel vuoti sotto i piedi nel disegno.
-		s.position = _stand(pos, 28.0) + shake
+		s.position = _stand(pos + off, 28.0) + shake
 		var g: Sprite3D = node["ghost"]
 		g.region_rect = s.region_rect
 		g.flip_h = s.flip_h
@@ -861,9 +1010,33 @@ func _process(delta: float) -> void:
 	for f in floats:
 		f["t"] += delta
 	floats = floats.filter(func(f: Dictionary) -> bool: return f["t"] < 1.4)
+	for b in bubbles:
+		b["t"] += delta
+	bubbles = bubbles.filter(func(b: Dictionary) -> bool: return b["t"] < b["until"])
+	_draw_fields()
 	_update_fx(delta)
 	_fade_plants(delta)
 	_draw_overlay()
+
+
+func _has_status(u: Dictionary, key: String) -> bool:
+	for st in u.get("statuses", []):
+		if str(st["key"]) == key:
+			return true
+	return false
+
+
+## HP da mostrare adesso: quelli veri, salvo colpi ancora in volo.
+func _shown_hp(node: Dictionary) -> int:
+	var hp := int(node["unit"]["hp"])
+	var q: Array = node.get("hp_queue", [])
+	if q.is_empty():
+		node["hp_seen"] = hp
+		return hp
+	while not q.is_empty() and time >= float(q[0][0]):
+		node["hp_seen"] = int(q[0][1])
+		q.pop_front()
+	return int(node.get("hp_seen", hp))
 
 
 func _draw_overlay() -> void:
@@ -915,29 +1088,37 @@ func draw_hud(ci: CanvasItem, scale: float, font: Font) -> void:
 	for i in _nodes:
 		var node: Dictionary = _nodes[i]
 		var u: Dictionary = node["unit"]
-		if not bool(u["active"]):
+		if not bool(u["active"]) and time >= float(node.get("ko_at", -1.0)):
 			continue
 		var head := screen_of((node["pos"] as Vector3) + Vector3(0, 1.75, 0)) * scale
-		var ratio := clampf(float(u["hp"]) / maxf(1.0, float(u["max_hp"])), 0.0, 1.0)
+		var ratio := clampf(float(_shown_hp(node)) / maxf(1.0, float(u["max_hp"])), 0.0, 1.0)
+		# La parte appena persa resta chiara un momento, poi si accorcia.
+		var trail := maxf(ratio, move_toward(float(node.get("trail", ratio)), ratio, 0.012))
+		node["trail"] = trail
 		var bw := 8.0 * scale
 		var bar := Rect2(head + Vector2(-bw, 0), Vector2(bw * 2, scale * 2))
 		ci.draw_rect(bar.grow(scale), Color(0.06, 0.04, 0.1))
 		var hp_col := UI.GOOD if ratio > 0.5 else (UI.ACCENT if ratio > 0.25 else UI.BAD)
+		if trail > ratio:
+			ci.draw_rect(Rect2(bar.position, Vector2(roundf(bar.size.x * trail / scale) * scale, bar.size.y)), Color("fff2b8"))
 		ci.draw_rect(Rect2(bar.position, Vector2(roundf(bar.size.x * ratio / scale) * scale, bar.size.y)), hp_col)
 		var team_col: Color = UI.TEAM_COLORS[int(u["team"])]
 		ci.draw_rect(Rect2(bar.position + Vector2(-scale * 3, -scale), Vector2(scale * 2, scale * 4)), team_col)
 		if int(u["suspended"]) > 0:
 			ci.draw_rect(Rect2(bar.end + Vector2(scale * 2, -scale * 3), Vector2(scale * 3, scale * 3)), UI.ACCENT)
-		# Icone degli status: quadratini colorati sopra la barra.
-		var sx := bar.position.x
+		# Icone degli status sopra la barra, al massimo quattro per riga.
+		var n := 0
 		for st in u.get("statuses", []):
-			var col: Color = STATUS_COLORS.get(str(st["key"]), Color.WHITE)
-			ci.draw_rect(Rect2(Vector2(sx, bar.position.y - scale * 4), Vector2(scale * 3, scale * 3)), Color(0.05, 0.03, 0.1))
-			ci.draw_rect(Rect2(Vector2(sx + scale * 0.5, bar.position.y - scale * 3.5), Vector2(scale * 2, scale * 2)), col)
-			sx += scale * 4
-		if i == champion:
+			var ic := Items.status_icon(str(st["key"]))
+			var at := Vector2(bar.position.x - 2 + (n % 4) * 8, bar.position.y - 10 - (n / 4) * 8) * 1.0
+			if ic != null:
+				ci.draw_texture(ic, at)
+			else:
+				ci.draw_rect(Rect2(at, Vector2(5, 5)), STATUS_COLORS.get(str(st["key"]), Color.WHITE))
+			n += 1
+		if i == champion or bool(u.get("elite", false)):
 			# Corona a pixel sopra il campione.
-			var c := head + Vector2(0, -scale * 5)
+			var c := head + Vector2(0, -scale * (5 if n == 0 else 14))
 			var s := scale
 			for r in [Rect2(-3, 0, 7, 2), Rect2(-3, -2, 1, 2), Rect2(0, -3, 1, 3), Rect2(3, -2, 1, 2)]:
 				ci.draw_rect(Rect2(c + r.position * s, r.size * s), UI.ACCENT)
@@ -946,17 +1127,67 @@ func draw_hud(ci: CanvasItem, scale: float, font: Font) -> void:
 	var taken: Array[Rect2] = []
 	for f in floats:
 		var t: float = f["t"]
-		var wide := font.get_string_size(f["text"], HORIZONTAL_ALIGNMENT_LEFT, -1, UI.FONT_M).x
-		var at := (screen_of(f["world"]) * scale + Vector2(-wide / 2.0, -22.0 * minf(t, 1.0))).round()
-		var box := Rect2(at - Vector2(1, 12), Vector2(wide + 2, 15))
+		if t < 0.0:
+			continue
+		# I critici sono scritti al doppio, con un rimbalzo.
+		var fs := UI.FONT_L if bool(f.get("big", false)) else UI.FONT_M
+		var tall := fs
+		var wide := font.get_string_size(f["text"], HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
+		var hop := -10.0 * absf(sin(minf(t, 0.45) * 7.0)) if t < 0.45 else 0.0
+		var at := (screen_of(f["world"]) * scale + Vector2(-wide / 2.0, -22.0 * minf(t, 1.0) + hop)).round()
+		var box := Rect2(at - Vector2(1, tall - 3), Vector2(wide + 2, tall))
 		for r in taken:
 			if r.intersects(box):
-				at.y += r.position.y - 15 - box.position.y
-				box.position.y = r.position.y - 15
+				at.y += r.position.y - tall - box.position.y
+				box.position.y = r.position.y - tall
 		taken.append(box)
 		# Niente dissolvenza: con 256 colori sporcherebbe, si spegne a scatti.
 		if t > 1.15 and int(t * 20.0) % 2 == 0:
 			continue
 		for o in [Vector2(-1, 0), Vector2(1, 0), Vector2(0, -1), Vector2(0, 1), Vector2(1, 1)]:
-			ci.draw_string(font, at + o, f["text"], HORIZONTAL_ALIGNMENT_LEFT, -1, UI.FONT_M, Color("0b0a1a"))
-		ci.draw_string(font, at, f["text"], HORIZONTAL_ALIGNMENT_LEFT, -1, UI.FONT_M, f["color"])
+			ci.draw_string(font, at + o * (2 if fs == UI.FONT_L else 1), f["text"], HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color("0b0a1a"))
+		ci.draw_string(font, at, f["text"], HORIZONTAL_ALIGNMENT_LEFT, -1, fs, f["color"])
+	_draw_bubbles(ci, scale)
+
+
+## Fumetti a pixel sopra le unità che parlano.
+func _draw_bubbles(ci: CanvasItem, scale: float) -> void:
+	var font := UI.small_font()
+	for b in bubbles:
+		var i: int = b["unit"]
+		if float(b["t"]) < 0.0 or not _nodes.has(i):
+			continue
+		var lines := _wrap(str(b["text"]), font, 150.0)
+		var wide := 0.0
+		for l in lines:
+			wide = maxf(wide, font.get_string_size(l, HORIZONTAL_ALIGNMENT_LEFT, -1, UI.FONT_S).x)
+		var sz := Vector2(ceilf(wide) + 12, lines.size() * 13 + 7)
+		var head := (screen_of((_nodes[i]["pos"] as Vector3) + Vector3(0, 1.95, 0)) * scale).round()
+		var at := head + Vector2(-roundf(sz.x * 0.35), -sz.y - 8)
+		at.x = clampf(at.x, frame.position.x + 3, maxf(frame.position.x + 3, frame.end.x - sz.x - 3))
+		at.y = maxf(at.y, frame.position.y + 3)
+		var paper := Color("fff6dc")
+		var ink := Color("2a1a3a")
+		# Bordo scuro ad angoli smussati, carta chiara, ombra di sotto.
+		ci.draw_rect(Rect2(at + Vector2(1, 0), sz - Vector2(2, 0)), ink)
+		ci.draw_rect(Rect2(at + Vector2(0, 1), sz - Vector2(0, 2)), ink)
+		ci.draw_rect(Rect2(at + Vector2(1, 1), sz - Vector2(2, 2)), paper)
+		ci.draw_rect(Rect2(at + Vector2(2, sz.y - 3), Vector2(sz.x - 4, 2)), Color("e0c890"))
+		for k in 5:
+			var y := at.y + sz.y - 1 + k
+			ci.draw_rect(Rect2(clampf(head.x, at.x + 6, at.x + sz.x - 12) + k * 0.5 - 1, y, 7 - k, 1), ink)
+			if k < 4:
+				ci.draw_rect(Rect2(clampf(head.x, at.x + 6, at.x + sz.x - 12) + k * 0.5, y, 5 - k, 1), paper)
+		for k in lines.size():
+			ci.draw_string(font, at + Vector2(6, 13 + k * 13), lines[k], HORIZONTAL_ALIGNMENT_LEFT, -1, UI.FONT_S, ink)
+
+
+static func _wrap(text: String, font: Font, width: float) -> Array[String]:
+	var out: Array[String] = [""]
+	for word in text.split(" "):
+		var next := word if out[-1] == "" else out[-1] + " " + word
+		if out[-1] != "" and font.get_string_size(next, HORIZONTAL_ALIGNMENT_LEFT, -1, UI.FONT_S).x > width:
+			out.append(word)
+		else:
+			out[-1] = next
+	return out

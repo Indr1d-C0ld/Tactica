@@ -307,6 +307,12 @@ impl Map {
         p.x >= 0 && p.y >= 0 && p.x < self.width && p.y < self.height
     }
 
+    /// Casella modificabile (scenari costruiti a mano e test).
+    pub fn tile_mut(&mut self, p: Pos) -> Option<&mut Tile> {
+        let ok = p.x >= 0 && p.y >= 0 && p.x < self.width && p.y < self.height;
+        ok.then(|| &mut self.tiles[(p.y * self.width + p.x) as usize])
+    }
+
     pub fn tile(&self, p: Pos) -> Option<Tile> {
         self.in_bounds(p)
             .then(|| self.tiles[(p.y * self.width + p.x) as usize])

@@ -42,6 +42,7 @@ fn main() {
             statutes: 2,
             objective: Default::default(),
             loot: Default::default(),
+            omen: None,
         });
         let (_, events) = ai::autoplay(&mut b, 20_000);
         for e in &events {

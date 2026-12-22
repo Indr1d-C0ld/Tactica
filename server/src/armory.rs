@@ -5,8 +5,9 @@ use axum::extract::{Path, State};
 use serde::{Deserialize, Serialize};
 use tactica_core::ability::AbilityId;
 use tactica_core::class::{Class, Stats};
-use tactica_core::gear::ItemRef;
+use tactica_core::gear::{ItemRef, stats_text};
 use tactica_core::item::{ItemId, validate_loadout};
+use tactica_core::job;
 
 use crate::AppState;
 use crate::auth::AuthUser;
@@ -28,6 +29,9 @@ pub struct AbilityInfo {
     /// Descrizione dello status inflitto, es. "Veleno 80% per 4 turni".
     status: Option<String>,
     cleanse: bool,
+    /// Che cosa fa, in una riga, e dove arriva.
+    text: String,
+    reach: String,
 }
 
 fn ability_info(a: AbilityId) -> AbilityInfo {
@@ -46,6 +50,8 @@ fn ability_info(a: AbilityId) -> AbilityInfo {
             .effect
             .map(|e| format!("{} {}% per {} turni", e.status.name(), e.chance, e.duration)),
         cleanse: d.cleanse,
+        text: a.describe(),
+        reach: a.reach_text(),
         element: d.element.map(|e| e.name()),
         power: d.power,
         mp_cost: d.mp_cost,
@@ -69,6 +75,24 @@ pub struct ClassInfo {
     stats_lv1: Stats,
     innate: Vec<AbilityInfo>,
     learnable: Vec<AbilityInfo>,
+    /// Sei talenti: tre livelli, due strade ciascuno.
+    talents: Vec<TalentInfo>,
+    /// Reazione insegnata al grado 4.
+    reflex: crate::db::Named,
+    /// Dono permanente del grado 10.
+    legacy: String,
+}
+
+#[derive(Serialize)]
+pub struct TalentInfo {
+    /// 1, 2 o 3.
+    tier: u8,
+    /// 1 o 2.
+    branch: u8,
+    /// Grado che lo apre.
+    rank: i32,
+    name: &'static str,
+    desc: String,
 }
 
 pub async fn classes() -> Json<Vec<ClassInfo>> {
@@ -86,6 +110,18 @@ pub async fn classes() -> Json<Vec<ClassInfo>> {
                     .map(ability_info)
                     .collect(),
                 learnable: c.learnable().iter().copied().map(ability_info).collect(),
+                talents: job::talents_of(c)
+                    .iter()
+                    .map(|t| TalentInfo {
+                        tier: t.tier + 1,
+                        branch: t.branch + 1,
+                        rank: job::TALENT_RANKS[t.tier as usize],
+                        name: t.name,
+                        desc: t.describe(),
+                    })
+                    .collect(),
+                reflex: crate::db::Named::reflex(job::Reflex::of(c)),
+                legacy: stats_text(&job::legacy(c)),
             })
             .collect(),
     )
@@ -105,14 +141,26 @@ pub struct ItemInfo {
     in_shop: bool,
     rarity: &'static str,
     rarity_name: &'static str,
-    /// Effetti speciali descritti in italiano.
+    /// Che cos'è, quando il nome è proprio ("spada di ferro runico").
+    kind: Option<String>,
+    /// Livello del materiale (0-5).
+    tier: u8,
+    /// Affissi, gemme, completo, maledizione ed effetti descritti in italiano.
     effects: Vec<String>,
+    /// Codice del completo, se ne fa parte.
+    set: Option<&'static str>,
+    /// Tempra, incavi e gemme montate (icone).
+    plus: u8,
+    sockets: u8,
+    gems: Vec<String>,
+    cursed: bool,
     /// Nome dell'icona (base dell'oggetto o leggendario).
     icon: String,
     lore: Option<&'static str>,
 }
 
 pub fn item_info(i: ItemRef) -> ItemInfo {
+    let gear = i.gear();
     let classes = i.classes();
     ItemInfo {
         key: i.key(),
@@ -131,10 +179,16 @@ pub fn item_info(i: ItemRef) -> ItemInfo {
             || SHOP_CONSUMABLES.contains(&i.key().as_str()),
         rarity: i.rarity().key(),
         rarity_name: i.rarity().name(),
-        effects: match i.consumable() {
-            Some(c) => vec![c.describe()],
-            None => i.effects().into_iter().map(|e| e.describe()).collect(),
-        },
+        kind: i.kind_name(),
+        tier: i.tier(),
+        effects: i.details(),
+        set: i.set().map(|s| s.code),
+        plus: gear.map_or(0, |g| g.plus),
+        sockets: gear.map_or(0, |g| g.sockets),
+        gems: gear.map_or(Vec::new(), |g| {
+            g.gems().iter().map(|x| ItemRef::Gem(*x).icon()).collect()
+        }),
+        cursed: gear.is_some_and(|g| g.flaw().is_some()),
         icon: i.icon(),
         lore: i.lore(),
     }
@@ -219,7 +273,7 @@ pub async fn buy(
         return Err(ApiError::bad_request("oggetto non in vendita"));
     }
     let price = item.price();
-    let mut tx = s.db.begin().await?;
+    let mut tx = s.db.begin_with("BEGIN IMMEDIATE").await?;
     let paid = sqlx::query("UPDATE accounts SET coins = coins - ? WHERE id = ? AND coins >= ?")
         .bind(price as i64)
         .bind(user.id)
@@ -247,7 +301,7 @@ pub async fn sell(
     Json(t): Json<Trade>,
 ) -> ApiResult<Json<Inventory>> {
     let item = parse_item(&t.item)?;
-    let mut tx = s.db.begin().await?;
+    let mut tx = s.db.begin_with("BEGIN IMMEDIATE").await?;
     if !db::take_item(&mut tx, user.id, item).await? {
         return Err(ApiError::conflict("oggetto non posseduto (o equipaggiato)"));
     }
@@ -261,14 +315,14 @@ pub async fn sell(
     Ok(Json(load_inventory(&s, user.id).await?))
 }
 
-fn ensure_idle(s: &AppState, account: i64) -> ApiResult<()> {
+pub fn ensure_idle(s: &AppState, account: i64) -> ApiResult<()> {
     if s.busy.lock().unwrap().contains(&account) {
         return Err(ApiError::conflict("non durante una partita"));
     }
     Ok(())
 }
 
-async fn owned_unit(s: &AppState, account: i64, id: i64) -> ApiResult<RosterUnit> {
+pub async fn owned_unit(s: &AppState, account: i64, id: i64) -> ApiResult<RosterUnit> {
     db::roster_unit(&s.db, account, id)
         .await?
         .ok_or_else(|| ApiError::not_found("unità non trovata"))
@@ -298,7 +352,7 @@ pub async fn equip(
     validate_loadout(unit.class(), &wanted)
         .map_err(|err| ApiError::bad_request(err.to_string()))?;
 
-    let mut tx = s.db.begin().await?;
+    let mut tx = s.db.begin_with("BEGIN IMMEDIATE").await?;
     for old in unit.items() {
         db::add_item(&mut tx, user.id, old, 1).await?;
     }
@@ -344,7 +398,7 @@ pub async fn change_class(
     // La borsa si adatta alla nuova classe: i consumabili in più tornano nell'inventario.
     let mut bag = unit.bag_items();
     let extra = bag.split_off(bag.len().min(tactica_core::consumable::bag_slots(class)));
-    let mut tx = s.db.begin().await?;
+    let mut tx = s.db.begin_with("BEGIN IMMEDIATE").await?;
     for i in drop.into_iter().chain(extra) {
         db::add_item(&mut tx, user.id, i, 1).await?;
     }
@@ -396,7 +450,7 @@ pub async fn set_bag(
             bad.name()
         )));
     }
-    let mut tx = s.db.begin().await?;
+    let mut tx = s.db.begin_with("BEGIN IMMEDIATE").await?;
     for old in unit.bag_items() {
         db::add_item(&mut tx, user.id, old, 1).await?;
     }

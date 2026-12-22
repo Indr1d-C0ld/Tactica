@@ -35,9 +35,19 @@ pub fn describe_event(e: &Event, n: &dyn Fn(UnitId) -> String) -> Option<String>
             )
         }
         Event::Damaged {
-            unit, amount, hp, ..
+            unit,
+            amount,
+            hp,
+            crit,
+            combo,
+            ..
         } => {
-            format!("  {} subisce {amount} danni (HP {hp})", n(*unit))
+            let combo = combo.map_or(String::new(), |c| format!("{}! ", c.name()));
+            let crit = if *crit { "Colpo critico! " } else { "" };
+            format!(
+                "  {combo}{crit}{} subisce {amount} danni (HP {hp})",
+                n(*unit)
+            )
         }
         Event::Healed { amount: 0, .. } => return None,
         Event::Healed {
@@ -105,7 +115,34 @@ pub fn describe_event(e: &Event, n: &dyn Fn(UnitId) -> String) -> Option<String>
                 status.name()
             )
         }
-        Event::Asleep { unit } => format!("  {} dorme e salta il turno", n(*unit)),
+        Event::Reacted { unit, reflex } => format!("  {}: {}", n(*unit), reflex.name()),
+        Event::Pushed { unit, fall: 0, .. } => format!("  {} viene spostato", n(*unit)),
+        Event::Pushed { unit, fall, hp, .. } => format!(
+            "  {} viene spostato e subisce {fall} danni (HP {hp})",
+            n(*unit)
+        ),
+        Event::CtShifted { amount: 0, .. } => return None,
+        Event::CtShifted { unit, amount } if *amount > 0 => {
+            format!("  {} guadagna iniziativa", n(*unit))
+        }
+        Event::CtShifted { unit, .. } => format!("  {} perde iniziativa", n(*unit)),
+        Event::MpBurned { unit, amount, .. } => format!("  {} perde {amount} MP", n(*unit)),
+        Event::Endured { unit } => format!("  {} resiste con 1 HP!", n(*unit)),
+        Event::FieldSet { kind, pos } => {
+            format!("  {} su ({},{})", kind.name(), pos.x, pos.y)
+        }
+        Event::FieldGone { .. } => return None,
+        Event::FieldDamage {
+            unit,
+            kind,
+            amount,
+            hp,
+        } => format!(
+            "  {} subisce {amount} danni da {} (HP {hp})",
+            n(*unit),
+            kind.name()
+        ),
+        Event::Asleep { unit } => format!("  {} salta il turno", n(*unit)),
         Event::BattleEnded { .. } => "Battaglia conclusa".to_string(),
     })
 }

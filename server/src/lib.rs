@@ -13,9 +13,15 @@ pub mod config;
 pub mod craft;
 pub mod db;
 pub mod error;
+pub mod feats;
 pub mod game;
+pub mod goods;
 pub mod history;
+pub mod jobs;
 pub mod lobby;
+pub mod market;
+pub mod merchants;
+pub mod nemesis;
 pub mod protocol;
 pub mod ratelimit;
 pub mod seasons;
@@ -94,7 +100,27 @@ impl AppState {
         };
         state.spawn_matchmaker();
         state.spawn_tournament_deadlines();
+        state.spawn_merchants();
         Ok(state)
+    }
+
+    /// Ogni dieci minuti i mercanti fanno un giro al mercato.
+    fn spawn_merchants(&self) {
+        let weak = Arc::downgrade(&self.lobby);
+        let db = self.db.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(600));
+            loop {
+                tick.tick().await;
+                if weak.upgrade().is_none() {
+                    break;
+                }
+                let mut rng = tactica_core::rng::Rng::new(game::random_seed());
+                if let Err(e) = merchants::tick(&db, &mut rng).await {
+                    tracing::error!("mercanti: {e}");
+                }
+            }
+        });
     }
 
     /// Ogni minuto assegna a tavolino gli incontri di torneo scaduti.

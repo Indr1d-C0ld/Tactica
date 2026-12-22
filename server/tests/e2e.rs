@@ -1587,6 +1587,10 @@ async fn loot_from_defeated_units() {
     let (_, me) = srv.get("/api/me", Some(&tok)).await;
     let roster = me["roster"].as_array().unwrap();
     'equip: for it in found.iter().filter(|i| i["slot_key"] != "bag") {
+        // Consumabili e gemme non si indossano.
+        if ["bag", "gem"].contains(&it["slot_key"].as_str().unwrap()) {
+            continue;
+        }
         let classes: Vec<&str> = it["classes"]
             .as_array()
             .unwrap()
@@ -1876,7 +1880,10 @@ async fn admin_panel_and_history() {
         .get(&format!("/api/matches/{match_id}/summary"), Some(&pleb))
         .await;
     assert_eq!(st, 200, "{sm}");
-    assert!(sm["units"].as_array().unwrap().len() >= 8);
+    let fought = sm["units"].as_array().unwrap();
+    assert!(fought.len() >= 8);
+    // Anche gli avversari dell'IA sono personaggi con un nome.
+    assert!(fought.iter().all(|u| u["name"].is_string()), "{sm}");
     let (_, ms) = srv.get("/api/me/stats", Some(&pleb)).await;
     assert_eq!(ms["played"], 1);
     assert_eq!(ms["elo"].as_array().unwrap().len(), 1);
@@ -2129,10 +2136,8 @@ async fn version_account_and_ws_limits() {
         loop {
             match ws.next().await {
                 None | Some(Err(_)) | Some(Ok(Message::Close(_))) => return,
-                Some(Ok(Message::Text(t))) => {
-                    if t.as_str().contains("troppi messaggi") {
-                        warned = true;
-                    }
+                Some(Ok(Message::Text(t))) if t.as_str().contains("troppi messaggi") => {
+                    warned = true;
                 }
                 _ => {}
             }
@@ -2635,4 +2640,547 @@ async fn absent_or_leaving_players_do_not_block_matches() {
         panic!()
     };
     assert!(!in_match);
+}
+
+// ------------------------------------------------------------------ espansione
+
+impl Server {
+    async fn give(&self, user: &str, item: &str, n: i64) {
+        sqlx::query(
+            "INSERT INTO inventory (account_id, item, qty)
+             SELECT id, ?, ? FROM accounts WHERE username = ?
+             ON CONFLICT(account_id, item) DO UPDATE SET qty = qty + excluded.qty",
+        )
+        .bind(item)
+        .bind(n)
+        .bind(user)
+        .execute(&self.db)
+        .await
+        .unwrap();
+    }
+
+    async fn stock_up(&self, user: &str, coins: i64, materials: i64) {
+        sqlx::query("UPDATE accounts SET coins = ? WHERE username = ?")
+            .bind(coins)
+            .bind(user)
+            .execute(&self.db)
+            .await
+            .unwrap();
+        for m in tactica_core::craft::Material::ALL {
+            sqlx::query(
+                "INSERT INTO materials (account_id, material, qty)
+                 SELECT id, ?, ? FROM accounts WHERE username = ?
+                 ON CONFLICT(account_id, material) DO UPDATE SET qty = excluded.qty",
+            )
+            .bind(m.key())
+            .bind(materials)
+            .bind(user)
+            .execute(&self.db)
+            .await
+            .unwrap();
+        }
+    }
+
+    async fn coins(&self, token: &str) -> i64 {
+        self.get("/api/me", Some(token)).await.1["coins"]
+            .as_i64()
+            .unwrap()
+    }
+
+    async fn qty(&self, token: &str, item: &str) -> i64 {
+        let (_, inv) = self.get("/api/inventory", Some(token)).await;
+        inv["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["key"] == item)
+            .map_or(0, |i| i["qty"].as_i64().unwrap())
+    }
+}
+
+/// Un'arma rara lavorabile, con incavi.
+fn sample_gear() -> tactica_core::gear::Gear {
+    use tactica_core::gear::{Rarity, base_index, roll_on_base};
+    let mut rng = tactica_core::rng::Rng::new(11);
+    loop {
+        let g = roll_on_base(&mut rng, base_index("spa").unwrap(), 1, Rarity::Rare, 0);
+        if g.sockets == 1 && g.flaw().is_none() && g.set().is_none() {
+            return g;
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn workshop_operations() {
+    use tactica_core::gear::{Gear, ItemRef};
+    let srv = start().await;
+    let (tok, _) = srv.player("fabbra").await;
+    srv.stock_up("fabbra", 500_000, 900).await;
+    let start_key = ItemRef::Gen(sample_gear()).key();
+    srv.give("fabbra", &start_key, 1).await;
+
+    // Il banco elenca le lavorazioni con costi, rischi e anteprime.
+    let (st, bench) = srv
+        .get(&format!("/api/craft/bench?item={start_key}"), Some(&tok))
+        .await;
+    assert_eq!(st, 200, "{bench}");
+    let ops = bench["ops"].as_array().unwrap();
+    for k in [
+        "temper", "refine", "polish", "enchant", "hone", "reforge", "drill", "corrupt",
+    ] {
+        assert!(ops.iter().any(|o| o["op"] == k), "manca {k}: {bench}");
+    }
+    assert!(ops[0]["preview"]["key"].is_string() && ops[0]["affordable"] == true);
+
+    // Una catena di lavorazioni: ogni risultato è l'ingresso della successiva.
+    let mut key = start_key;
+    for (op, arg) in [
+        ("temper", ""),
+        ("temper", ""),
+        ("refine", ""),
+        ("polish", ""),
+        ("hone", "0"),
+        ("reforge", "0"),
+        ("enchant", ""),
+        ("drill", ""),
+        ("corrupt", ""),
+        ("purify", ""),
+    ] {
+        let (st, r) = srv
+            .post(
+                "/api/craft/work",
+                Some(&tok),
+                json!({"item": key, "op": op, "arg": arg}),
+            )
+            .await;
+        // La lavorazione può essere impossibile (grado già massimo): va detto.
+        if st == 400 {
+            assert!(r["error"].is_string(), "{op}: {r}");
+            continue;
+        }
+        assert_eq!(st, 200, "{op}: {r}");
+        key = r["item"]["key"].as_str().unwrap().to_string();
+        assert_eq!(srv.qty(&tok, &key).await, 1, "{op}");
+    }
+    let g = Gear::from_key(&key).unwrap();
+    assert!(g.plus >= 1 && g.tier == 2 && g.flaw().is_none());
+
+    // Gemme: incastona, estrai, fondi.
+    srv.give("fabbra", "j.rub.1", 4).await;
+    let (st, r) = srv
+        .post(
+            "/api/craft/work",
+            Some(&tok),
+            json!({"item": key, "op": "socket", "arg": "j.rub.1"}),
+        )
+        .await;
+    assert_eq!(st, 200, "{r}");
+    key = r["item"]["key"].as_str().unwrap().to_string();
+    assert_eq!(r["item"]["gems"].as_array().unwrap().len(), 1);
+    assert_eq!(srv.qty(&tok, "j.rub.1").await, 3);
+    let (st, r) = srv
+        .post("/api/craft/fuse", Some(&tok), json!({"gem": "j.rub.1"}))
+        .await;
+    assert_eq!(st, 200, "{r}");
+    assert!(r["item"]["key"].as_str().unwrap().starts_with("j.rub."));
+    assert_eq!(srv.qty(&tok, "j.rub.1").await, 0);
+    let (st, _) = srv
+        .post(
+            "/api/craft/work",
+            Some(&tok),
+            json!({"item": key, "op": "extract"}),
+        )
+        .await;
+    assert_eq!(st, 200);
+
+    // Progetto: preventivo, poi l'oggetto; oltre il proprio livello no.
+    let body = json!({"base": "spa", "tier": 0, "rarity": "uncommon", "essence": "fire"});
+    let mut quote = body.clone();
+    quote["quote"] = json!(true);
+    let (st, q) = srv.post("/api/craft/forge", Some(&tok), quote).await;
+    assert_eq!(st, 200, "{q}");
+    assert!(q["crafted"].is_null() && q["cost"]["coins"].as_i64().unwrap() > 0);
+    let (st, f) = srv.post("/api/craft/forge", Some(&tok), body).await;
+    assert_eq!(st, 200, "{f}");
+    assert_eq!(f["crafted"]["item"]["rarity"], "uncommon");
+    let (st, _) = srv
+        .post(
+            "/api/craft/forge",
+            Some(&tok),
+            json!({"base": "spa", "tier": 5, "rarity": "epic"}),
+        )
+        .await;
+    assert_eq!(st, 400);
+
+    // Trasmutazione: tre comuni fanno un non comune.
+    let commons: Vec<String> = ["spa", "sgr", "spa"]
+        .iter()
+        .filter_map(|c| tactica_core::gear::common(c, 0))
+        .map(|i| i.key())
+        .collect();
+    assert_eq!(commons.len(), 3);
+    for k in &commons {
+        srv.give("fabbra", k, 1).await;
+    }
+    let (st, t) = srv
+        .post(
+            "/api/craft/transmute",
+            Some(&tok),
+            json!({"items": commons}),
+        )
+        .await;
+    assert_eq!(st, 200, "{t}");
+    assert_eq!(t["item"]["rarity"], "uncommon");
+
+    // L'esperienza di mestiere è cresciuta.
+    let (_, w) = srv.get("/api/craft", Some(&tok)).await;
+    let smith = &w["crafts"][0];
+    assert!(smith["xp"].as_i64().unwrap() > 40, "{smith}");
+    // Senza materiali non si lavora.
+    srv.stock_up("fabbra", 0, 0).await;
+    let (_, inv) = srv.get("/api/inventory", Some(&tok)).await;
+    let any = inv["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["slot_key"] == "weapon" && i["key"].as_str().unwrap().contains('.'))
+        .unwrap()["key"]
+        .clone();
+    let (st, _) = srv
+        .post(
+            "/api/craft/work",
+            Some(&tok),
+            json!({"item": any, "op": "temper"}),
+        )
+        .await;
+    assert_eq!(st, 409);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn market_between_players() {
+    let srv = start().await;
+    let (anna, _) = srv.player("anna").await;
+    let (bice, _) = srv.player("bice").await;
+    let (carlo, _) = srv.player("carlo").await;
+    for u in ["anna", "bice", "carlo"] {
+        srv.stock_up(u, 1000, 0).await;
+    }
+    srv.give("anna", "c.pozione.0", 5).await;
+
+    // Prezzo fisso, a pezzi.
+    let (st, r) = srv
+        .post(
+            "/api/market",
+            Some(&anna),
+            json!({"good": "c.pozione.0", "qty": 5, "price": 20, "hours": 24}),
+        )
+        .await;
+    assert_eq!(st, 200, "{r}");
+    assert_eq!(srv.qty(&anna, "c.pozione.0").await, 0);
+    let (_, b) = srv
+        .get("/api/market?q=pozione&sort=price", Some(&bice))
+        .await;
+    let l = b["listings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["seller"] == "anna")
+        .unwrap();
+    let id = l["id"].as_i64().unwrap();
+    let (st, _) = srv
+        .post(
+            &format!("/api/market/{id}/buy"),
+            Some(&anna),
+            json!({"qty": 1}),
+        )
+        .await;
+    assert_eq!(st, 400, "non si compra da sé");
+    let (st, r) = srv
+        .post(
+            &format!("/api/market/{id}/buy"),
+            Some(&bice),
+            json!({"qty": 2}),
+        )
+        .await;
+    assert_eq!(st, 200, "{r}");
+    assert_eq!(srv.qty(&bice, "c.pozione.0").await, 2);
+    assert_eq!(srv.coins(&bice).await, 960);
+    // Il ricavo arriva per posta, meno la commissione del 5%.
+    let (_, m) = srv.get("/api/mail", Some(&anna)).await;
+    assert_eq!(m[0]["coins"], 38, "{m}");
+    let (st, _) = srv.post("/api/mail/claim", Some(&anna), json!({})).await;
+    assert_eq!(st, 200);
+    assert_eq!(srv.coins(&anna).await, 1038);
+    // Ritiro: tornano i pezzi rimasti.
+    let (st, _) = srv
+        .post(&format!("/api/market/{id}/cancel"), Some(&anna), json!({}))
+        .await;
+    assert_eq!(st, 200);
+    assert_eq!(srv.qty(&anna, "c.pozione.0").await, 3);
+
+    // Asta: rilanci, rimborso di chi è superato, chiusura.
+    let sword = tactica_core::gear::ItemRef::Gen(sample_gear()).key();
+    srv.give("anna", &sword, 1).await;
+    let (st, _) = srv
+        .post(
+            "/api/market",
+            Some(&anna),
+            json!({"good": sword, "price": 100, "auction": true, "buyout": 900, "hours": 6}),
+        )
+        .await;
+    assert_eq!(st, 200);
+    let (_, mine) = srv.get("/api/market/mine", Some(&anna)).await;
+    let id = mine["selling"][0]["id"].as_i64().unwrap();
+    let bid = format!("/api/market/{id}/bid");
+    let (st, _) = srv.post(&bid, Some(&bice), json!({"amount": 90})).await;
+    assert_eq!(st, 409, "sotto la base");
+    let (st, _) = srv.post(&bid, Some(&bice), json!({"amount": 100})).await;
+    assert_eq!(st, 200);
+    let (st, _) = srv.post(&bid, Some(&carlo), json!({"amount": 104})).await;
+    assert_eq!(st, 409, "rilancio minimo 5%");
+    let (st, _) = srv.post(&bid, Some(&carlo), json!({"amount": 200})).await;
+    assert_eq!(st, 200);
+    let (_, m) = srv.get("/api/mail", Some(&bice)).await;
+    assert_eq!(m[0]["coins"], 100, "offerta superata rimborsata: {m}");
+    let (st, _) = srv
+        .post(&format!("/api/market/{id}/cancel"), Some(&anna), json!({}))
+        .await;
+    assert_eq!(st, 409, "con un'offerta non si ritira");
+    sqlx::query("UPDATE market_listings SET ends_at = 1 WHERE id = ?")
+        .bind(id)
+        .execute(&srv.db)
+        .await
+        .unwrap();
+    let (_, m) = srv.get("/api/mail", Some(&carlo)).await;
+    assert_eq!(m[0]["goods"][0][0]["key"], sword.as_str(), "{m}");
+    srv.post("/api/mail/claim", Some(&carlo), json!({})).await;
+    assert_eq!(srv.qty(&carlo, &sword).await, 1);
+    let (_, m) = srv.get("/api/mail", Some(&anna)).await;
+    assert_eq!(m[0]["coins"], 190);
+
+    // Richiesta d'acquisto: monete versate subito, consegna, pagamento.
+    let (st, r) = srv
+        .post(
+            "/api/market/orders",
+            Some(&bice),
+            json!({"want": "x.c.pozione.0", "qty": 2, "price": 25, "hours": 24}),
+        )
+        .await;
+    assert_eq!(st, 200, "{r}");
+    let before = srv.coins(&bice).await;
+    let (_, o) = srv.get("/api/market/orders", Some(&anna)).await;
+    assert_eq!(o[0]["matches"][0]["key"], "c.pozione.0", "{o}");
+    let oid = o[0]["id"].as_i64().unwrap();
+    let (st, _) = srv
+        .post(
+            &format!("/api/market/orders/{oid}/fill"),
+            Some(&carlo),
+            json!({"good": "c.pozione.0"}),
+        )
+        .await;
+    assert_eq!(st, 409, "Carlo non ha pozioni");
+    let (st, _) = srv
+        .post(
+            &format!("/api/market/orders/{oid}/fill"),
+            Some(&anna),
+            json!({"good": "c.pozione.0"}),
+        )
+        .await;
+    assert_eq!(st, 200);
+    let (st, _) = srv
+        .post(
+            &format!("/api/market/orders/{oid}/cancel"),
+            Some(&bice),
+            json!({}),
+        )
+        .await;
+    assert_eq!(st, 200);
+    assert_eq!(srv.coins(&bice).await, before + 25, "torna il resto");
+
+    // Lo storico dei prezzi conosce le vendite.
+    let (st, p) = srv
+        .get("/api/market/price?good=c.pozione.0", Some(&carlo))
+        .await;
+    assert_eq!(st, 200);
+    assert_eq!(p["recent"].as_array().unwrap().len(), 2, "{p}");
+    assert!(p["suggested"].as_i64().unwrap() > 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn merchants_trade_and_haggle() {
+    let srv = start().await;
+    let (tok, _) = srv.player("cliente").await;
+    srv.stock_up("cliente", 100_000, 40).await;
+    let (_, all) = srv.get("/api/merchants", Some(&tok)).await;
+    assert_eq!(all.as_array().unwrap().len(), 8);
+    let (st, desk) = srv.get("/api/merchants/brisca", Some(&tok)).await;
+    assert_eq!(st, 200, "{desk}");
+    let first = desk["stock"][0].clone();
+    let price = first["price"].as_i64().unwrap();
+    // Una proposta ridicola offende; una ragionevole fa scendere il prezzo.
+    let hag = "/api/merchants/brisca/haggle";
+    let (st, h) = srv
+        .post(hag, Some(&tok), json!({"index": 0, "offer": 1}))
+        .await;
+    assert_eq!(st, 200, "{h}");
+    assert_eq!(h["outcome"], "insult");
+    let (_, h) = srv
+        .post(
+            hag,
+            Some(&tok),
+            json!({"index": 0, "offer": price * 80 / 100}),
+        )
+        .await;
+    assert_ne!(h["outcome"], "insult", "{h}");
+    let agreed = h["price"].as_i64().unwrap();
+    assert!(agreed <= price);
+    assert_eq!(h["counter"]["stock"][0]["price"], agreed);
+    // Comprare al prezzo raggiunto.
+    let coins = srv.coins(&tok).await;
+    let (st, d) = srv
+        .post("/api/merchants/brisca/buy", Some(&tok), json!({"index": 0}))
+        .await;
+    assert_eq!(st, 200, "{d}");
+    assert_eq!(srv.coins(&tok).await, coins - agreed);
+    assert_eq!(d["stock"][0]["qty"], 0);
+    let (st, _) = srv
+        .post("/api/merchants/brisca/buy", Some(&tok), json!({"index": 0}))
+        .await;
+    assert_eq!(st, 409);
+    // Vendere: solo ciò che le interessa.
+    let (st, _) = srv
+        .post(
+            "/api/merchants/brisca/sell",
+            Some(&tok),
+            json!({"good": "m.herbs"}),
+        )
+        .await;
+    assert_eq!(st, 409);
+    let (st, d) = srv
+        .post(
+            "/api/merchants/brisca/sell",
+            Some(&tok),
+            json!({"good": "m.metal", "qty": 5}),
+        )
+        .await;
+    assert_eq!(st, 200, "{d}");
+    assert!(d["trust_points"].as_i64().unwrap() > 0);
+    // Una commessa: Madama Opale chiede sempre gemme grezze.
+    let (_, d) = srv.get("/api/merchants/opale", Some(&tok)).await;
+    let c = &d["contract"];
+    assert_eq!(c["done"], false);
+    let good = c["matches"][0][0]["key"].as_str().unwrap().to_string();
+    let coins = srv.coins(&tok).await;
+    let (st, d2) = srv
+        .post(
+            "/api/merchants/opale/contract",
+            Some(&tok),
+            json!({"good": good}),
+        )
+        .await;
+    assert_eq!(st, 200, "{d2}");
+    assert_eq!(srv.coins(&tok).await, coins + c["reward"].as_i64().unwrap());
+    assert_eq!(d2["contract"]["done"], true);
+
+    // I mercanti animano anche il mercato: espongono merce e comprano.
+    srv.give("cliente", "c.pozione.0", 10).await;
+    srv.post(
+        "/api/market",
+        Some(&tok),
+        json!({"good": "c.pozione.0", "qty": 10, "price": 3, "hours": 72}),
+    )
+    .await;
+    sqlx::query("UPDATE market_listings SET created_at = created_at - 3600")
+        .execute(&srv.db)
+        .await
+        .unwrap();
+    let mut rng = tactica_core::rng::Rng::new(5);
+    let mut n = 0;
+    for _ in 0..30 {
+        n += tactica_server::merchants::tick(&srv.db, &mut rng)
+            .await
+            .unwrap();
+    }
+    assert!(n > 10, "solo {n} azioni in 30 giri");
+    let (_, b) = srv.get("/api/market", Some(&tok)).await;
+    let ai = b["listings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|l| l["merchant"].is_string())
+        .count();
+    assert!(ai >= 8, "{ai} inserzioni dei mercanti");
+    let (_, mine) = srv.get("/api/market/mine", Some(&tok)).await;
+    assert!(
+        !mine["sold"].as_array().unwrap().is_empty(),
+        "pozioni a 3 monete invendute"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn jobs_nemeses_and_materials() {
+    let srv = start().await;
+    let (tok, units) = srv.player("maestra").await;
+    // Una battaglia dà maestria e materiali.
+    let ServerMsg::Ended {
+        rewards, materials, ..
+    } = play(srv.ws.clone(), tok.clone(), Mode::Pve, units.clone(), None).await
+    else {
+        panic!("partita non conclusa")
+    };
+    assert!(materials.iter().any(|m| m.key == "herbs"));
+    let job = rewards[0].job.as_ref().unwrap();
+    assert!(job.gained >= 20 && job.points == job.gained);
+
+    // Il grado sblocca talenti, seconda scuola e reazione.
+    let id = units[0];
+    let path = format!("/api/roster/{id}/job");
+    let (st, _) = srv.put(&path, &tok, json!({"talents": [1, 0, 0]})).await;
+    assert_eq!(st, 400, "grado 1: niente talenti");
+    for class in ["vanguard", "mender"] {
+        sqlx::query(
+            "INSERT INTO roster_jobs (roster_id, class, points) VALUES (?, ?, 700)
+             ON CONFLICT(roster_id, class) DO UPDATE SET points = 700",
+        )
+        .bind(id)
+        .bind(class)
+        .execute(&srv.db)
+        .await
+        .unwrap();
+    }
+    let (st, u) = srv
+        .put(
+            &path,
+            &tok,
+            json!({"talents": [1, 2, 0], "second": "mender", "reflex": "counter"}),
+        )
+        .await;
+    assert_eq!(st, 200, "{u}");
+    assert_eq!(u["second"], "mender");
+    assert_eq!(u["reflex"]["key"], "counter");
+    assert!(
+        u["usable"].as_array().unwrap().len() >= 3,
+        "la seconda scuola porta le sue innate: {u}"
+    );
+    let (st, _) = srv.put(&path, &tok, json!({"talents": [1, 2, 1]})).await;
+    assert_eq!(st, 400, "il terzo talento vuole il grado 8");
+    let (st, _) = srv.put(&path, &tok, json!({"second": "oracle"})).await;
+    assert_eq!(st, 400);
+    let (_, classes) = srv.get("/api/classes", None).await;
+    assert_eq!(classes[0]["talents"].as_array().unwrap().len(), 6);
+
+    // Chi perde si fa delle nemesi: arrendersi subito no (nessun KO), ma una
+    // squadra di livello 1 contro sé stessa prima o poi perde.
+    let mut met = false;
+    for _ in 0..12 {
+        play(srv.ws.clone(), tok.clone(), Mode::Pve, units.clone(), None).await;
+        let (_, n) = srv.get("/api/nemeses", Some(&tok)).await;
+        if let Some(first) = n.as_array().unwrap().first() {
+            assert!(!first["name"].as_str().unwrap().is_empty());
+            assert!(first["bounty"].as_i64().unwrap() > 0);
+            met = true;
+            break;
+        }
+    }
+    assert!(met, "nessuna nemesi in 12 partite");
 }

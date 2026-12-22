@@ -8,12 +8,8 @@ const Sprites := preload("res://scripts/sprites.gd")
 const UI := preload("res://scripts/ui.gd")
 const Board3D := preload("res://scripts/board3d.gd")
 const Items := preload("res://scripts/items.gd")
+const Glyphs := preload("res://scripts/glyphs.gd")
 const DIR_NAMES := [["N", "Nord"], ["E", "Est"], ["S", "Sud"], ["W", "Ovest"]]
-const ANNOUNCE := {
-	"Damaged": [Color(1, 0.45, 0.4), "-%d"],
-	"Healed": [Color(0.5, 1, 0.55), "+%d"],
-	"TerrainDamage": [Color(1, 0.6, 0.3), "-%d"],
-}
 
 var main: Node
 var online := false
@@ -25,6 +21,8 @@ var allies: Array = []
 var mission: Dictionary = {}
 var war: Dictionary = {}
 var match_mode := ""
+## Nemesi presente in questa partita: {unit, name, wins, losses, kills, text}.
+var nemesis: Dictionary = {}
 var tutorial_step := -1
 var _tutorial: PanelContainer
 var _tutorial_text: RichTextLabel
@@ -77,6 +75,25 @@ var _offline := false
 var _retries := 0
 const RETRY_SECS := 3.0
 
+# Regia: ogni aggiornamento diventa una scena di qualche secondo. Le battute in
+# calendario (`_cues`) partono al loro momento; gli aggiornamenti che arrivano
+# intanto dal server aspettano in `_inbox`.
+var _clock := 0.0
+var _cues: Array = []  # [istante, Callable]
+var _scene_end := 0.0
+var _inbox: Array = []
+## Il pannello mostra già l'unità di turno (falso mentre la scena è in corso).
+var _turn_shown := true
+## Tela degli effetti, fra la mappa e le scritte.
+var _fx_view: TextureRect
+## Prossimi turni: indici delle unità.
+var _order: PackedInt32Array = []
+var _omen: Dictionary = {}
+var _last_bark := -9.0
+var _banner_box: Control
+## Chi ha già meno di un terzo degli HP ha già detto la sua.
+var _hurt_said := {}
+
 
 func setup_online(matched: Dictionary, raw: String) -> void:
 	online = true
@@ -92,6 +109,8 @@ func setup_online(matched: Dictionary, raw: String) -> void:
 			tutorial_step = 0
 	if matched.get("war") is Dictionary:
 		war = matched["war"]
+	if matched.get("nemesis") is Dictionary:
+		nemesis = matched["nemesis"]
 	engine = TacticaEngine.new()
 	engine.set_snapshot_from_message(raw)
 
@@ -100,8 +119,8 @@ func setup_local(seed: int) -> void:
 	online = false
 	my_team = 0
 	opponent = "IA locale"
-	var a := TacticaEngine.demo_party_json(0, 3)
-	var b := TacticaEngine.demo_party_json(1, 3)
+	var a := TacticaEngine.demo_party_json(0, 4, seed)
+	var b := TacticaEngine.demo_party_json(1, 4, seed)
 	var both := a.substr(0, a.length() - 1) + "," + b.substr(1)
 	engine = TacticaEngine.new_local(seed, both, 2)
 
@@ -125,6 +144,9 @@ func _ready() -> void:
 	_backdrop.texture = preload("res://scripts/art.gd").tex("backdrop_" + board._biome)
 	resized.connect(_fit_board)
 	_log_line("[b]Statuti:[/b] " + ", ".join(engine.statute_names()))
+	board.fx.set_weather(str(_omen.get("key", "")))
+	if not _omen.is_empty():
+		_log_line("[b]Presagio:[/b] [color=#fc6]%s[/color] — %s" % [_omen["name"], _omen["text"]])
 	if tutorial_step >= 0:
 		_tutorial_text = RichTextLabel.new()
 		_tutorial_text.bbcode_enabled = true
@@ -138,6 +160,7 @@ func _ready() -> void:
 		_tutorial.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		add_child(_tutorial)
 		_tutorial_update()
+	_opening()
 	_after_change()
 
 
@@ -172,10 +195,19 @@ func _build_ui() -> void:
 	_view.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	_view.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_view)
+	_fx_view = TextureRect.new()
+	_fx_view.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	_fx_view.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var add := CanvasItemMaterial.new()
+	add.blend_mode = CanvasItemMaterial.BLEND_MODE_PREMULT_ALPHA
+	_fx_view.material = add
+	add_child(_fx_view)
 	_hud = Control.new()
 	_hud.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	UI.full_rect(_hud)
-	_hud.draw.connect(func() -> void: board.draw_hud(_hud, 1.0, _hud.get_theme_default_font()))
+	_hud.draw.connect(func() -> void:
+		board.draw_hud(_hud, 1.0, _hud.get_theme_default_font())
+		_draw_order())
 	add_child(_hud)
 
 	var top := UI.panel(UI.label(""), 0)
@@ -337,19 +369,66 @@ func _event_vp(event: InputEventMouse) -> Vector2:
 	return (get_global_transform().affine_inverse() * event.global_position)
 
 
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
+	_clock += delta
 	if _hud != null:
 		_hud.queue_redraw()
+	if _fx_view != null and board != null:
+		var tex: ImageTexture = board.fx.texture()
+		if tex != null:
+			_fx_view.texture = tex
+			_fx_view.size = tex.get_size() * board.mag
+		# Scossa: lo schermo trema a pixel interi e si smorza da solo.
+		var k: float = board.fx.shake()
+		var off := Vector2.ZERO
+		if k > 0.3:
+			off = Vector2(randf_range(-k, k), randf_range(-k, k) * 0.7).round()
+		_view.position = off
+		_fx_view.position = off
+	while not _cues.is_empty() and _clock >= float(_cues[0][0]):
+		var cue: Callable = _cues.pop_front()[1]
+		cue.call()
+	if not _inbox.is_empty() and _clock >= _scene_end:
+		var next: Array = _inbox.pop_front()
+		if str(next[0].get("type", "")) == "ended":
+			_show_end_online(next[0])
+		else:
+			_apply_update(next[0], next[1])
 
 
-func refresh() -> void:
+## Mette in calendario una battuta fra `delay` secondi.
+func _cue(delay: float, what: Callable) -> void:
+	var at := _clock + maxf(0.0, delay)
+	var i := _cues.size()
+	while i > 0 and float(_cues[i - 1][0]) > at:
+		i -= 1
+	_cues.insert(i, [at, what])
+
+
+func _sound(name: String, delay := 0.0, volume := 0.0) -> void:
+	if delay <= 0.01:
+		Sfx.play(name, volume)
+	else:
+		_cue(delay, func() -> void: Sfx.play(name, volume))
+
+
+## 1 = la partita aspetta la fine delle scene; 0 = nelle partite automatiche no,
+## a meno di `--paced`.
+func _pace() -> float:
+	return 0.0 if main.autoplay() and not main.opts.has("paced") else 1.0
+
+
+## Rilegge lo stato dal motore. Con `quiet` il pannello e la freccia restano
+## sull'unità di prima: ci pensa la fine della scena.
+func refresh(quiet := false) -> void:
 	snapshot = JSON.parse_string(engine.snapshot_json())
 	units = JSON.parse_string(engine.units_view_json())
-	board.active = _active()
+	_omen = JSON.parse_string(engine.omen_json())
 	var obj: Variant = snapshot.get("objective")
 	board.champion = int(obj["Champion"]) if obj is Dictionary and obj.has("Champion") else -1
 	board.units = units
-	board.loot = snapshot.get("loot", [])
+	if not quiet:
+		_show_ground()
 	var turn_txt := "Turno %d" % int(snapshot["turn"])
 	if not war.is_empty():
 		var t: Array = war["tags"]
@@ -370,6 +449,27 @@ func refresh() -> void:
 	var healing := engine.healing_pct()
 	if healing < 100:
 		_top.text += " · Cure al %d%%" % healing
+	var tips: Array[String] = []
+	if not _omen.is_empty():
+		_top.text = "%s · " % _omen["name"] + _top.text
+		tips.append("Presagio: %s\n%s" % [_omen["name"], _omen["text"]])
+	tips.append("Statuti:\n" + "\n".join(engine.statute_names()))
+	_top.tooltip_text = "\n\n".join(tips)
+	if not quiet:
+		_show_turn()
+
+
+## Bottino e campi sulla mappa, com'è adesso.
+func _show_ground() -> void:
+	board.loot = snapshot.get("loot", [])
+	board.fields = snapshot.get("fields", [])
+
+
+## Freccia, scheda, comandi e ordine dei turni sull'unità di turno.
+func _show_turn() -> void:
+	_turn_shown = true
+	_order = engine.turn_order(9)
+	board.active = _active()
 	_show_card(_active())
 	_rebuild_actions()
 
@@ -381,7 +481,7 @@ func _active() -> int:
 
 func my_turn() -> bool:
 	var a := _active()
-	if ended or bool(snapshot.get("finished", false)) or a < 0:
+	if ended or not _turn_shown or bool(snapshot.get("finished", false)) or a < 0:
 		return false
 	if not mine.is_empty():
 		return mine.has(a)
@@ -439,13 +539,25 @@ func _show_card(i: int) -> void:
 		["VEL", int(st["spd"])], ["SCH", int(st["evade"])], ["MOV", mv], ["SALTO", jp]]
 	_card.text = "[table=4]"
 	for c in cells:
-		_card.text += "[cell padding=0,0,8,0][color=#9395a2]%s[/color][/cell][cell padding=0,0,22,0]%s[/cell]" % c
+		_card.text += "[cell padding=0,0,8,0][color=#9395a2]%s[/color][/cell][cell padding=0,0,14,0]%s[/cell]" % c
 	_card.text += "[/table]"
 	var sts: Array[String] = []
 	for status in u.get("statuses", []):
-		sts.append("[color=%s]%s (%d)[/color]" % ["#f9a" if bool(status["negative"]) else "#9fc", status["name"], int(status["turns"])])
+		sts.append(UI.hint(str(status.get("text", "")), "[color=%s]%s (%d)[/color]" % [
+			"#f9a" if bool(status["negative"]) else "#9fc", status["name"], int(status["turns"])]))
 	if not sts.is_empty():
 		_card.text += "\n" + ", ".join(sts)
+	var traits: Array[String] = [UI.hint(str(u.get("temper_text", "")), "[color=#fc6]%s[/color]" % u.get("temper", ""))]
+	if u.get("reflex") != null:
+		traits.append(UI.hint("Reazione: %s" % u.get("reflex_text", ""), "[color=%s]%s[/color]" % [
+			"#c9f" if bool(u.get("reflex_ready", true)) else "#777", u["reflex"]]))
+	if u.get("second") != null:
+		traits.append("[hint=Seconda scuola: può usare anche queste abilità]%s[/hint]" % u["second"])
+	_card.text += "\n" + " · ".join(traits)
+	if int(nemesis.get("unit", -1)) == i:
+		_card.text += "\n[color=#f66]%s[/color]" % UI.hint(str(nemesis.get("text", "")), "La tua nemesi")
+	elif bool(u.get("elite", false)):
+		_card.text += "\n[color=#f96]Avversario d'élite[/color]"
 	if not mine.is_empty() and int(u["team"]) == my_team:
 		_card.text += "\n[color=#9cf]%s[/color]" % ("Tua unità" if mine.has(i) else "Unità di un alleato")
 	if int(u["penalties"]) > 0:
@@ -457,18 +569,6 @@ func _terrain_at(p: Vector2i) -> String:
 	if p.x < 0 or p.y < 0 or p.x >= board.w or p.y >= board.h:
 		return "Grass"
 	return str(board.tiles[p.y * board.w + p.x]["terrain"])
-
-
-## Suono di un consumabile: si lancia, si legge o si beve.
-func _item_sound(key: String) -> String:
-	var code := key.get_slice(".", 1)
-	if code in ["bomba", "gelo", "tossina", "sonno", "piombo"]:
-		return "throw"
-	if code.begins_with("p_"):
-		return "scroll"
-	if code == "piuma":
-		return "flight"
-	return "potion"
 
 
 func _delta(now: int, base: int) -> String:
@@ -519,8 +619,11 @@ func _rebuild_actions() -> void:
 			var txt := str(ab["name"]) + ("" if cost == 0 else "  %d MP" % cost)
 			var b := UI.button(txt, func() -> void: _set_mode("ability", key))
 			_fit_text(b)
-			if ab.get("status") != null:
-				b.tooltip_text += "\nEffetto: " + str(ab["status"])
+			b.tooltip_text += "\n%s\n%s" % [_folded(str(ab["text"])), ab["reach"]]
+			if ab.get("school") != null:
+				b.tooltip_text += "\nScuola: " + str(ab["school"])
+			if ab.get("element_key") != null:
+				b.icon = Glyphs.icon(str(ab["element_key"]))
 			b.disabled = not bool(ab["usable"])
 			_actions.add_child(b)
 		# Consumabili della borsa: usarne uno è l'azione del turno.
@@ -559,6 +662,22 @@ func _rebuild_actions() -> void:
 	if online:
 		last.add_child(_leave_button())
 	_footer.add_child(last)
+
+
+## Testo a capo ogni 46 caratteri circa, per i suggerimenti (che non lo fanno da soli).
+static func _folded(text: String, width := 46) -> String:
+	var out := ""
+	var col := 0
+	for word in text.split(" "):
+		if col > 0 and col + word.length() > width:
+			out += "\n"
+			col = 0
+		elif col > 0:
+			out += " "
+			col += 1
+		out += word
+		col += word.length()
+	return out
 
 
 ## I nomi lunghi si accorciano: il pannello resta largo uguale per ogni unità,
@@ -632,6 +751,13 @@ func _preview(t: Vector2i) -> void:
 		var extra := ""
 		if o.get("status") != null:
 			extra = " [color=#c9f]%s %d%%[/color]" % [o["status"], int(o["status_chance"])]
+		var combo: Variant = o.get("combo")
+		if combo is Dictionary:
+			extra += " [color=#ff9]%s![/color]" % combo["name"]
+		if bool(o.get("pincer", false)):
+			extra += " [color=#fc6]in tenaglia[/color]"
+		if int(o.get("crit", 0)) > 0:
+			extra += " [color=#fa6]critico %d%%[/color]" % int(o["crit"])
 		if bool(o.get("cleanse", false)):
 			extra += " [color=#9fc]purifica[/color]"
 		if int(o["amount"]) == 0 and not bool(o["heal"]):
@@ -642,7 +768,8 @@ func _preview(t: Vector2i) -> void:
 		else:
 			var col := "#fc6" if bool(o["ally"]) else "#f88"
 			var ko := " KO" if bool(o["lethal"]) else ""
-			parts.append("[color=%s]%s -%d (%d%%)%s[/color]%s" % [col, who, int(o["amount"]), int(o["hit"]), ko, extra])
+			var times := "" if int(o.get("hits", 1)) < 2 else "×%d" % int(o["hits"])
+			parts.append("[color=%s]%s -%d%s (%d%%)%s[/color]%s" % [col, who, int(o["amount"]), times, int(o["hit"]), ko, extra])
 	var txt := "  ".join(parts) if not parts.is_empty() else "[color=#999]nessun bersaglio[/color]"
 	var v: Array = p.get("violations", [])
 	if not v.is_empty():
@@ -716,6 +843,8 @@ func _show_tile(t: Vector2i) -> void:
 	var fx: Array = info["effects"]
 	if not fx.is_empty():
 		txt += " · " + ", ".join(PackedStringArray(fx))
+	if info.get("field") is Dictionary:
+		txt += " · [color=#fa6]%s[/color]: %s" % [info["field"]["name"], info["field"]["text"]]
 	if info["unit"] != null:
 		txt += " · [color=#9cf]occupata da %s[/color]" % info["unit"]
 	var drops: Array = info.get("loot", [])
@@ -766,108 +895,405 @@ func _send(action_json: String) -> void:
 		_log_line("[color=#f66]%s[/color]" % res["error"])
 		push_warning("azione rifiutata: %s -> %s" % [action_json, res["error"]])
 		return
-	refresh()
-	_announce(res, raw)
-	_after_change()
+	_apply_update(res, raw)
 
 
 func _ai_step() -> void:
 	_send(engine.ai_next_json())
 
 
-func _announce(msg: Dictionary, raw: String) -> void:
+## Aggiorna lo stato e mette in scena quel che è successo.
+func _apply_update(msg: Dictionary, raw: String) -> void:
+	var before := _active() if not snapshot.is_empty() else -1
+	var where := {}
+	for u in units:
+		where[int(u["index"])] = [Vector2i(int(u["x"]), int(u["y"])), int(u["hp"])]
+	if online:
+		engine.set_snapshot_from_message(raw)
+	busy = false
+	refresh(true)
+	var length := _announce(msg, raw, where) * _pace()
+	_scene_end = _clock + length
+	if online:
+		_tutorial_events(msg)
+	var over := bool(snapshot.get("finished", false))
+	if (_active() == before and not over) or length <= 0.0:
+		# Stesso turno: si può già scegliere la mossa seguente.
+		_show_turn()
+		_after_change()
+		return
+	_turn_shown = false
+	_set_mode("idle")
+	_rebuild_actions()
+	_cue(length, func() -> void:
+		_show_turn()
+		_after_change())
+
+
+## Anticipo con cui parte un suono perché il suo colpo cada sull'impatto.
+const LEAD := {"slash": 0.1, "slash_heavy": 0.12, "pierce": 0.11, "blunt": 0.12, "armor_break": 0.12, "meteor": 0.48,
+	"storm": 0.35, "holy_big": 0.38, "summon": 0.6, "dark": 0.48, "water_big": 0.5, "blizzard": 0.5, "wind_big": 0.5,
+	"thunder": 0.02, "drain": 0.15, "clock": 0.5}
+## Tinta dei campi per la fiammata di quando compaiono.
+const FIELD_FX := {"Fire": ["burst", "fire"], "Ice": ["crystals", "ice"], "Mist": ["cloud", "smoke"],
+	"Miasma": ["bubbles", "poison"], "Holy": ["beam", "holy"], "Thorns": ["roots", "life"]}
+const GREY := Color(0.8, 0.8, 0.85)
+
+
+## Mette in scena gli eventi uno dopo l'altro: ogni effetto, numero e suono
+## parte quando gli spetta. `where`: casella e HP di ogni unità prima.
+## Restituisce i secondi che dura la scena.
+func _announce(msg: Dictionary, raw: String, where: Dictionary) -> float:
 	for line in engine.describe_message_events(raw):
 		_log_line(line)
+	var t := 0.0          # adesso, nella scena
+	var length := 0.0
+	var hits := {}        # colpi già arrivati a ogni unità in questa azione
+	var lines := {}       # quando si libera lo spazio sopra ogni unità
+	var fx: Dictionary = {}
+	var actor := -1
+	var ground := 0.0
+	var speaker := [-1, "", 0.0]  # chi commenta, che cosa, quando
+	var write := func(unit: int, at: float, text: String, color: Color, big := false) -> void:
+		var when := maxf(at, float(lines.get(unit, 0.0)))
+		lines[unit] = when + (0.34 if big else 0.24)
+		if where.has(unit):
+			board.add_float(where[unit][0], text, color, when, big)
 	for e in msg.get("events", []):
 		if not (e is Dictionary) or e.is_empty():
 			continue
 		var kind: String = e.keys()[0]
 		var v: Variant = e[kind]
-		if not (v is Dictionary) or not v.has("unit"):
+		if not (v is Dictionary):
 			continue
-		var u: Dictionary = units[int(v["unit"])]
-		var at := Vector2i(int(u["x"]), int(u["y"]))
-		if kind == "AbilityUsed":
-			board.play(int(v["unit"]), "act")
-			var fx: Dictionary = JSON.parse_string(TacticaEngine.ability_fx(str(v["ability"])))
-			if not fx.is_empty():
-				var t := Vector2i(int(v["target"]["x"]), int(v["target"]["y"]))
-				board.cast(int(v["unit"]), str(fx["fx"]), bool(fx["projectile"]), t, int(fx["aoe"]))
-				if fx.has("sound"):
-					Sfx.play(str(fx["sound"]))
+		if kind == "FieldSet":
+			var p := Vector2i(int(v["pos"]["x"]), int(v["pos"]["y"]))
+			var look: Array = FIELD_FX.get(str(v["kind"]), ["nova", "arcane"])
+			board.effect(look[0], look[1], p, 1, t + 0.12)
+			ground = maxf(ground, t + 0.2)
+			continue
+		if not v.has("unit"):
+			continue
+		var i := int(v["unit"])
+		if i < 0 or i >= units.size():
+			continue
+		var u: Dictionary = units[i]
+		if not where.has(i):
+			where[i] = [Vector2i(int(u["x"]), int(u["y"])), int(u["hp"])]
+		var at: Vector2i = where[i][0]
+		match kind:
+			"TurnStarted":
+				if mine.has(i) or (mine.is_empty() and int(u["team"]) == my_team):
+					_sound("turn", t)
+			"Moved":
+				var to := Vector2i(int(v["to"]["x"]), int(v["to"]["y"]))
+				if t > 0.0:
+					board.hold_move(i, t)
+				var walk := board.walk_time(i)
+				var steps := int(roundf(walk * board.WALK))
+				for k in steps:
+					_cue(t + (k + 0.9) / board.WALK, func() -> void: Sfx.step(_terrain_at(to)))
+				where[i][0] = to
+				t += walk + 0.05
+			"AbilityUsed":
+				fx = JSON.parse_string(TacticaEngine.ability_fx(str(v["ability"])))
+				actor = i
+				hits.clear()
+				if not fx.is_empty():
+					t = _stage_ability(i, str(v["ability"]), fx, Vector2i(int(v["target"]["x"]), int(v["target"]["y"])), t, where)
+					ground = t
+					if int(fx["tier"]) >= 3 and randf() < 0.6:
+						speaker = [i, "big", maxf(0.0, t - 0.5)]
+			"ItemUsed":
+				fx = {}
+				actor = i
+				hits.clear()
+				_cue(t, func() -> void: board.play(i, "act"))
+				var tile := Vector2i(int(v["target"]["x"]), int(v["target"]["y"]))
+				var cast := engine.item_cast(str(v["item"]))
+				if cast != "":
+					fx = JSON.parse_string(TacticaEngine.ability_fx(cast))
+					_sound("scroll" if str(v["item"]).get_slice(".", 1).begins_with("p_") else "potion", t)
+					t = _stage_ability(i, cast, fx, tile, t, where)
+				ground = t
+			"Damaged":
+				var n: int = hits.get(i, 0)
+				hits[i] = n + 1
+				var when := t + n * 0.167
+				var crit := bool(v.get("crit", false))
+				var down := int(v["hp"]) <= 0
+				board.flash(i, when)
+				board.gesture(i, "recoil", where[int(v["by"])][0] if where.has(int(v["by"])) else at, when)
+				board.hold_hp(i, int(v["hp"]), when)
+				_sound("crit" if crit else ("hit_heavy" if down else "hit"), when, 0.0 if fx.is_empty() or not bool(fx.get("magic", false)) else -7.0)
+				if v.get("combo") != null:
+					var c: Dictionary = JSON.parse_string(TacticaEngine.term("combo", str(v["combo"])))
+					board.combo_effect(str(v["combo"]), at, when)
+					_sound("combo", when)
+					write.call(i, when, str(c["name"]) + "!", Color("ffe680"))
+				if crit:
+					board.effect("crit", "gold", at, 2, when)
+					write.call(i, when, "-%d!" % int(v["amount"]), Color("ffd24a"), true)
+				elif int(v["amount"]) > 0:
+					write.call(i, when, "-%d" % int(v["amount"]), Color(1, 0.45, 0.4))
 				else:
-					Sfx.play_fx(str(fx["fx"]))
-		elif kind == "Damaged" or kind == "TerrainDamage":
-			board.play(int(v["unit"]), "hurt", 0.3)
-		if kind == "Damaged":
-			# Colpo che abbatte: più pesante.
-			Sfx.play("hit_heavy" if int(v["hp"]) == 0 else "hit")
-		elif kind == "TerrainDamage":
-			Sfx.play("lava")
-		elif kind == "Moved":
-			Sfx.step(_terrain_at(Vector2i(int(v["to"]["x"]), int(v["to"]["y"]))))
-		elif kind == "TurnStarted" and mine.has(int(v["unit"])):
-			Sfx.play("turn")
-		elif kind == "Suspended":
-			board.add_float(at, "Sospeso!", Color(1, 0.6, 0.2))
-			Sfx.play("suspend")
-		elif kind == "Expelled":
-			board.add_float(at, "Espulso!", UI.BAD)
-			Sfx.play("expel")
-		if ANNOUNCE.has(kind) and int(v.get("amount", 1)) == 0:
-			pass
-		elif ANNOUNCE.has(kind):
-			board.add_float(at, ANNOUNCE[kind][1] % int(v["amount"]), ANNOUNCE[kind][0])
-		elif kind == "Missed":
-			board.add_float(at, "mancato", Color(0.8, 0.8, 0.8))
-			Sfx.play("miss")
-		elif kind == "StatuteViolated":
-			board.add_float(at, "Sanzione!", Color(1, 0.55, 0.2))
-			Sfx.play("statute")
-		elif kind == "LevelUp":
-			board.add_float(at, "Livello %d!" % int(v["level"]), UI.ACCENT)
-			Sfx.play("levelup")
-		elif kind == "Defeated":
-			board.add_float(at, "KO", UI.BAD)
-			Sfx.play("ko")
-		elif kind == "ItemUsed":
-			board.play(int(v["unit"]), "act")
-			Sfx.play(_item_sound(str(v["item"])))
-		elif kind == "Revived":
-			board.effect("heal", at)
-			board.add_float(at, "In piedi!", UI.GOOD)
-			Sfx.play("revive")
-		elif kind == "MpRestored":
-			board.effect("buff", at)
-			board.add_float(at, "+%d MP" % int(v["amount"]), Color(0.5, 0.75, 1.0))
-			Sfx.play("mp")
-		elif kind == "LootDropped":
-			var rar := str(v["rarity"]).to_lower()
-			board.add_float(at, "Bottino!", Items.color(rar))
-			board.effect("buff", at, 0.4)
-			Sfx.play("loot_drop")
-			if main.autoplay() and main.opts.has("shots") and not shots_taken.has("bottino") \
-					and snapshot.get("finished") != true:
-				shots_taken["bottino"] = true
-				_shot_loot.call_deferred(at)
-		elif kind == "LootPicked":
-			var key := str(v["item"])
-			board.add_float(at, Items.name_of(key), Items.color_of(key))
-			Sfx.play("loot_pick")
-		elif kind == "StatusApplied":
-			var neg := str(v["status"]) in ["Poison", "Sleep", "Silence", "Slow", "Root", "Burden"]
-			Sfx.play(str(v["status"]).to_lower())
-			board.effect("debuff" if neg else "buff", at)
-			board.add_float(at, _status_name(str(v["status"])), Color(0.85, 0.55, 1.0) if neg else Color(0.5, 1.0, 0.85))
-		elif kind == "StatusResisted":
-			board.add_float(at, "resiste", Color(0.8, 0.8, 0.8))
-			Sfx.play("block", -6.0)
-		elif kind == "Asleep":
-			board.add_float(at, "Zzz", Color(0.6, 0.75, 1.0))
-		elif kind == "StatusDamage":
-			board.add_float(at, "-%d" % int(v["amount"]), Color(0.6, 0.95, 0.4))
-			board.effect("poison", at)
-			Sfx.play("poison", -6.0)
+					write.call(i, when, "assorbito", GREY)
+				var third := int(u["max_hp"]) / 3
+				if not down and int(v["hp"]) < third and int(where[i][1]) >= third and not _hurt_said.has(i):
+					_hurt_said[i] = true
+					speaker = [i, "hurt", when + 0.5]
+				where[i][1] = int(v["hp"])
+				length = maxf(length, when + 0.35)
+			"Healed":
+				board.hold_hp(i, int(v["hp"]), t)
+				where[i][1] = int(v["hp"])
+				if fx.is_empty():
+					board.effect("heal", "life", at, 1, t)
+				if int(v["amount"]) > 0:
+					write.call(i, t, "+%d" % int(v["amount"]), Color(0.5, 1, 0.55))
+				_sound("heal", t, -4.0)
+			"Missed":
+				write.call(i, t, "mancato", GREY)
+				board.gesture(i, "recoil", where[actor][0] if where.has(actor) else at, t)
+				_sound("miss", t)
+			"Defeated":
+				var when := t + maxf(0, int(hits.get(i, 1)) - 1) * 0.167 + 0.12
+				board.hold_ko(i, when)
+				board.effect("ko", "smoke", at, 2, when)
+				write.call(i, when, "KO", UI.BAD)
+				_sound("ko", when)
+				length = maxf(length, when + 0.6)
+				if actor >= 0 and actor != i and int(units[actor]["team"]) != int(u["team"]):
+					speaker = [actor, "kill", when + 0.5]
+				var friend := _someone(int(u["team"]), i)
+				if friend >= 0 and randf() < 0.5:
+					speaker = [friend, "ally_down", when + 0.5]
+			"Endured":
+				board.effect("shield", "gold", at, 2, t + 0.1)
+				write.call(i, t + 0.15, "Resiste!", Color("ffd24a"), true)
+				_sound("endure", t + 0.1)
+			"Reacted":
+				# La reazione è un'azione a sé: si aspetta che il colpo finisca.
+				t = maxf(t, length) + 0.12
+				hits.clear()
+				var r: Dictionary = JSON.parse_string(TacticaEngine.term("reflex", str(v["reflex"])))
+				write.call(i, t, str(r["name"]) + "!", Color("e0b0ff"))
+				board.effect("nova", "arcane", at, 1, t)
+				_sound("react", t)
+				t += 0.3
+				actor = i
+				fx = {}
+			"Pushed":
+				var to := Vector2i(int(v["to"]["x"]), int(v["to"]["y"]))
+				board.hold_move(i, t + 0.05, true)
+				_sound("push", t)
+				board.effect("cloud", "dust", at, 1, t)
+				where[i][0] = to
+				if int(v["fall"]) > 0:
+					board.effect("blunt", "dust", to, 2, t + 0.3)
+					board.hold_hp(i, int(v["hp"]), t + 0.3)
+					where[i][1] = int(v["hp"])
+					write.call(i, t + 0.3, "-%d" % int(v["fall"]), Color(1, 0.6, 0.3))
+					_sound("blunt", t + 0.2)
+				length = maxf(length, t + 0.5)
+			"CtShifted":
+				write.call(i, t + 0.1, "iniziativa %+d" % int(v["amount"]), Color("9ff0e0") if int(v["amount"]) > 0 else Color("ffb080"))
+			"MpBurned":
+				write.call(i, t, "-%d MP" % int(v["amount"]), Color(0.65, 0.55, 1.0))
+				_sound("mp", t, -4.0)
+			"MpRestored":
+				write.call(i, t, "+%d MP" % int(v["amount"]), Color(0.5, 0.75, 1.0))
+				_sound("mp", t)
+			"TerrainDamage", "FieldDamage", "StatusDamage":
+				board.hold_hp(i, int(v["hp"]), t)
+				where[i][1] = int(v["hp"])
+				if kind == "TerrainDamage":
+					board.effect("burst", "fire", at, 1, t)
+					_sound("lava", t)
+				elif kind == "FieldDamage":
+					var look: Array = FIELD_FX.get(str(v["kind"]), ["hit", "steel"])
+					board.effect(look[0], look[1], at, 1, t)
+					_sound({"Fire": "burn", "Miasma": "poison", "Thorns": "root", "Holy": "holy"}.get(str(v["kind"]), "hit"), t)
+				else:
+					board.status_effect(str(v["status"]), at, t)
+					_sound(str(v["status"]).to_lower(), t, -4.0)
+				_cue(t, func() -> void: board.play(i, "hurt", 0.3))
+				write.call(i, t, "-%d" % int(v["amount"]), Color("a8f070") if kind == "StatusDamage" else Color(1, 0.6, 0.3))
+				t += 0.3
+			"StatusApplied":
+				var st: Dictionary = JSON.parse_string(TacticaEngine.term("status", str(v["status"])))
+				var when := t + 0.22
+				board.status_effect(str(v["status"]), at, when)
+				_sound(str(v["status"]).to_lower(), when, -3.0)
+				write.call(i, when, str(st["name"]), Color("e89cff") if bool(st.get("negative", false)) else Color("8cffd8"))
+			"StatusResisted":
+				write.call(i, t + 0.15, "resiste", GREY)
+				_sound("block", t + 0.15, -6.0)
+			"Asleep":
+				write.call(i, t, "Zzz", Color(0.6, 0.75, 1.0))
+				t += 0.35
+			"TurnSkipped":
+				t += 0.3
+			"Revived":
+				board.effect("revive", "holy", at, 1, t)
+				write.call(i, t + 0.2, "In piedi!", UI.GOOD)
+				_sound("revive", t)
+				length = maxf(length, t + 0.9)
+			"StatuteViolated":
+				write.call(i, t + 0.2, "Sanzione!", Color(1, 0.55, 0.2))
+				_sound("statute", t + 0.2)
+			"Suspended":
+				write.call(i, t + 0.3, "Sospeso!", Color(1, 0.6, 0.2))
+				_sound("suspend", t + 0.3)
+			"Expelled":
+				write.call(i, t + 0.3, "Espulso!", UI.BAD)
+				_sound("expel", t + 0.3)
+			"LevelUp":
+				board.effect("levelup", "gold", at, 1, t + 0.35)
+				write.call(i, t + 0.4, "Livello %d!" % int(v["level"]), UI.ACCENT, true)
+				_sound("levelup", t + 0.35)
+				length = maxf(length, t + 1.0)
+			"LootDropped":
+				var rar := str(v["rarity"]).to_lower()
+				var p := Vector2i(int(v["pos"]["x"]), int(v["pos"]["y"]))
+				var rank := maxi(0, Items.RARITY_ORDER.find(rar))
+				var when := t + 0.55
+				ground = maxf(ground, when)
+				board.effect("loot", ["steel", "life", "water", "dark", "fire", "blood"][rank], p, 1 + rank / 2, when)
+				write.call(i, when, ["Bottino", "Bottino", "Raro!", "Epico!", "LEGGENDARIO!", "MITICO!"][rank], Items.color(rar), rank >= 4)
+				_sound("rare" if rank >= 3 else "loot_drop", when)
+				length = maxf(length, when + 0.5)
+				if main.autoplay() and main.opts.has("shots") and not shots_taken.has("bottino") \
+						and snapshot.get("finished") != true:
+					shots_taken["bottino"] = true
+					_shot_loot.call_deferred(p)
+			"LootPicked":
+				var key := str(v["item"])
+				write.call(i, t, Items.name_of(key), Items.color_of(key))
+				_sound("loot_pick", t)
+				t += 0.3
+	length = maxf(length, t)
+	for k in lines:
+		length = maxf(length, float(lines[k]) - 0.1)
+	if ground > 0.0 and _pace() > 0.0:
+		_cue(ground, _show_ground)
+	else:
+		_show_ground()
+	if int(speaker[0]) >= 0:
+		_bark(int(speaker[0]), str(speaker[1]), float(speaker[2]))
+	return length + 0.12
+
+
+## Un'abilità in scena: gesto, cerchio, proiettile, suoni. Restituisce l'istante
+## in cui arriva il colpo.
+func _stage_ability(unit: int, ability: String, fx: Dictionary, tile: Vector2i, t: float, where: Dictionary) -> float:
+	var hit: float = board.cast(unit, ability, tile, int(fx["aoe"]), t)
+	var name := str(fx["sound"])
+	var magic := bool(fx["magic"])
+	var near: bool = not where.has(unit) or (where[unit][0] as Vector2i) != tile
+	if bool(fx["leap"]):
+		hit = maxf(hit, t + 0.38)
+		board.gesture(unit, "leap", tile, hit - 0.375)
+		_sound("flight", hit - 0.36, -4.0)
+	elif bool(fx["lunge"]) and near:
+		for k in int(fx["hits"]):
+			board.gesture(unit, "lunge", tile, maxf(0.0, hit - 0.2)) if k == 0 else _cue(hit + k * 0.167 - 0.1, func() -> void: board.play(unit, "act", 0.12))
+	_cue(maxf(0.0, hit - 0.4 if magic else hit - 0.2), func() -> void: board.play(unit, "act", 0.6))
+	if magic:
+		_sound("magic", t, -9.0)
+	if str(fx.get("launch", "")) != "":
+		_sound(str(fx["launch"]), t + (0.34 if magic else 0.0))
+	if name != str(fx.get("launch", "")):
+		_sound(name, maxf(t, hit - float(LEAD.get(name, 0.0))))
+	return hit
+
+
+## Un compagno a caso ancora in piedi, diverso da `but`; -1 se non c'è.
+func _someone(team: int, but: int) -> int:
+	var pool: Array[int] = []
+	for u in units:
+		if bool(u["active"]) and int(u["team"]) == team and int(u["index"]) != but:
+			pool.append(int(u["index"]))
+	return pool.pick_random() if not pool.is_empty() else -1
+
+
+## Battuta in un fumetto, senza esagerare: una ogni quattro secondi al massimo.
+func _bark(unit: int, moment: String, delay := 0.0, always := false) -> void:
+	if unit < 0 or unit >= units.size() or (not always and _clock + delay - _last_bark < 4.0):
+		return
+	var text := engine.bark(unit, moment, randi() % 97)
+	if text == "":
+		return
+	_last_bark = _clock + delay
+	board.say(unit, text, delay, 2.2 + text.length() * 0.03)
+	_sound("bark", delay)
+	_cue(delay, func() -> void: _log_line("[color=#9395a2]%s:[/color] «%s»" % [units[unit]["name"], text]))
+
+
+## Apertura: il presagio su un nastro, la nemesi o due contendenti che si parlano.
+func _opening() -> void:
+	if int(snapshot.get("turn", 0)) > 3:
+		return
+	if not _omen.is_empty():
+		_banner(str(_omen["name"]), str(_omen["text"]))
+	var foe := int(nemesis.get("unit", -1))
+	if foe >= 0:
+		_bark(foe, "return", 0.8, true)
+		_log_line("[color=#f66]%s[/color]" % nemesis.get("text", ""))
+	else:
+		_bark(_someone(1 - my_team, -1), "start", 0.8, true)
+	_bark(_someone(my_team, -1), "start", 3.4, true)
+
+
+## Nastro in alto sulla mappa, che dopo qualche secondo se ne va.
+func _banner(title: String, text: String) -> void:
+	var box := UI.vbox(2)
+	var head := UI.label(title, 0, UI.ACCENT)
+	head.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	box.add_child(head)
+	var body := UI.label(text, 11)
+	body.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	body.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	body.custom_minimum_size = Vector2(300, 0)
+	box.add_child(body)
+	_banner_box = UI.panel(box, 0)
+	_banner_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_banner_box)
+	# La scena può non avere ancora le sue misure: si centra sulla mappa, a
+	# partire dallo schermo, quando il riquadro conosce le proprie.
+	var box_ref := _banner_box
+	var place := func() -> void:
+		var view := get_viewport_rect().size
+		var mid := LEFT_W + (view.x - LEFT_W - RIGHT_W) / 2.0
+		box_ref.position = Vector2(roundf(mid - box_ref.size.x / 2.0), TOP_H + 34)
+	box_ref.resized.connect(place)
+	box_ref.reset_size()
+	place.call()
+	get_tree().create_timer(5.0).timeout.connect(func() -> void:
+		if is_instance_valid(box_ref):
+			box_ref.queue_free())
+
+
+## I prossimi turni in una striscia in alto a sinistra sulla mappa.
+func _draw_order() -> void:
+	if _order.is_empty() or ended or _panels.size() < 2:
+		return
+	var at := Vector2(_panels[1].position.x + _panels[1].size.x + 5, _panels[0].position.y + _panels[0].size.y + 4)
+	for k in _order.size():
+		var i := _order[k]
+		if i >= units.size():
+			continue
+		var u: Dictionary = units[i]
+		var sz := Vector2(24, 26) if k == 0 else Vector2(20, 22)
+		var r := Rect2(at, sz)
+		_hud.draw_rect(r, Color("140e24"))
+		_hud.draw_rect(r.grow(-1), UI.ACCENT if k == 0 else (UI.TEAM_COLORS[int(u["team"])] as Color).darkened(0.1))
+		_hud.draw_rect(r.grow(-2), Color("2a2448") if int(u["team"]) == 0 else Color("4a1f30"))
+		var src := Sprites.region(str(u["class"]), int(u["team"]), str(u["name"]), "front_idle0", str(u.get("people", "human")))
+		var cut := sz - Vector2(4, 4)
+		_hud.draw_texture_rect_region(Sprites.atlas(), Rect2(at + Vector2(2, 2), cut),
+			Rect2(src.position + Vector2(16 - cut.x / 2.0, 3), cut))
+		at.x += sz.x + 2
 
 
 func _after_change() -> void:
@@ -882,7 +1308,7 @@ func _after_change() -> void:
 			_set_mode("move")
 		_autoplay_tick()
 	elif not online:
-		await get_tree().create_timer(0.3 if not main.autoplay() else 0.02).timeout
+		await get_tree().create_timer(0.25 if _pace() > 0.0 else 0.02).timeout
 		if not ended and not my_turn():
 			_ai_step()
 	elif not my_turn():
@@ -910,7 +1336,7 @@ func _autoplay_tick() -> void:
 		Net.ws_drop()
 		await main.shot("connessione_persa")
 		return
-	if not shots_taken.has("inizio"):
+	if not shots_taken.has("inizio") and not main.opts.has("film"):
 		shots_taken["inizio"] = true
 		await get_tree().create_timer(0.3).timeout
 		# Mostra le informazioni di una casella, come al passaggio del mouse.
@@ -960,14 +1386,6 @@ func _autoplay_tick() -> void:
 
 
 ## Le azioni JSON usano i nomi delle varianti Rust ("AimedShot"); i pulsanti le chiavi ("aimed_shot").
-const STATUS_NAMES := {"Burden": "Zavorra", "Flight": "Volo", "Poison": "Veleno", "Sleep": "Sonno", "Silence": "Silenzio", "Slow": "Lentezza",
-	"Root": "Radici", "Haste": "Rapidità", "Aegis": "Egida", "Regen": "Rigenerazione"}
-
-
-func _status_name(variant: String) -> String:
-	return STATUS_NAMES.get(variant, variant)
-
-
 func _ability_key(variant: String) -> String:
 	for ab in JSON.parse_string(engine.abilities_json(_active())):
 		if str(ab["key"]).replace("_", "") == variant.to_lower():
@@ -1028,16 +1446,20 @@ func _on_ws(msg: Dictionary, raw: String) -> void:
 			if _offline and not bool(msg.get("in_match", false)):
 				_leave_battle("Partita conclusa", "Questa partita non è più in corso. Se è finita mentre eri scollegato, trovi l'esito in Statistiche, «Le mie partite».")
 		"matched":
+			_inbox.clear()
+			_cues.clear()
+			_scene_end = _clock
 			_resume(raw)
 		"replaced":
 			_leave_battle("Partita ripresa altrove", "Il tuo account è rientrato in questa partita da un'altra finestra o da un altro computer.")
 		"update":
-			engine.set_snapshot_from_message(raw)
-			busy = false
-			refresh()
-			_announce(msg, raw)
-			_tutorial_events(msg)
-			_after_change()
+			if _clock < _scene_end or not _inbox.is_empty():
+				# Se resta indietro di molto, la scena in corso si accorcia.
+				_inbox.append([msg, raw])
+				if _inbox.size() > 5:
+					_scene_end = minf(_scene_end, _clock + 0.2)
+			else:
+				_apply_update(msg, raw)
 		"error":
 			if _offline:
 				return
@@ -1047,7 +1469,10 @@ func _on_ws(msg: Dictionary, raw: String) -> void:
 			if main.autoplay():
 				_autoplay_tick()
 		"ended":
-			_show_end_online(msg)
+			if _clock < _scene_end or not _inbox.is_empty():
+				_inbox.append([msg, raw])
+			else:
+				_show_end_online(msg)
 
 
 func _show_end_online(msg: Dictionary) -> void:
@@ -1072,6 +1497,13 @@ func _show_end_online(msg: Dictionary) -> void:
 		for it in found:
 			Net.items[str(it["key"])] = it
 			lines.append("   " + Items.bb_name(str(it["key"])))
+	var mats: Array[String] = []
+	for m in msg.get("materials", []):
+		mats.append("%s ×%d" % [m["name"], int(m["qty"])])
+	if not mats.is_empty():
+		lines.append("[b]Materiali:[/b] " + ", ".join(mats))
+	for n in msg.get("news", []):
+		lines.append("[color=#f96]%s[/color]" % n)
 	lines.append("")
 	for r in msg["rewards"]:
 		var lv := ""
@@ -1081,6 +1513,14 @@ func _show_end_online(msg: Dictionary) -> void:
 		for g in r["rp"]:
 			var star := "  [color=#fc6]★ padroneggiata![/color]" if bool(g["mastered_now"]) else ""
 			lines.append("    %s  +%d RP (%d/%d)%s" % [g["name"], int(g["gained"]), int(g["rp"]), int(g["master_rp"]), star])
+		var job: Variant = r.get("job")
+		if job is Dictionary:
+			var up := ""
+			if int(job["rank"]) > int(job["rank_before"]):
+				up = "  [color=#fc6]grado %d![/color]" % int(job["rank"])
+			lines.append("    Maestria %s +%d%s" % [job["name"], int(job["gained"]), up])
+			for what in job.get("unlocked", []):
+				lines.append("      [color=#fc6]★ %s[/color]" % what)
 	_show_overlay("\n".join(lines), [["Torna al menu", func() -> void: main.show_menu()]])
 	if main.autoplay():
 		await main.shot("battaglia_fine")
@@ -1245,7 +1685,7 @@ func _test_panel() -> void:
 
 func _board_image() -> Image:
 	for _i in 2:
-		await RenderingServer.frame_post_draw
+		await main.drawn()
 	return _vp.get_texture().get_image()
 
 

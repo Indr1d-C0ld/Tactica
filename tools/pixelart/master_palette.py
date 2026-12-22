@@ -74,6 +74,12 @@ def collect() -> tuple[np.ndarray, np.ndarray]:
     top = max(weight.values())
     for col in code_colors():
         weight[col] = max(weight.get(col, 0), top * 0.35)
+    # Le scene in penombra (grandi magie, presagi): anche i colori scuriti
+    # verso il blu devono avere un posto, o le pietre virano al rosso.
+    for col, k in list(weight.items()):
+        for dark in (0.3, 0.5):
+            c = tuple(int(v * (1 - dark) + n * dark) for v, n in zip(col, (6, 10, 40)))
+            weight[c] = max(weight.get(c, 0), k * 0.25)
     keys = np.array(list(weight), dtype=np.uint8)
     return keys, np.array(list(weight.values()))
 
