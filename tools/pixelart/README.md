@@ -13,12 +13,18 @@ godot --headless --path client --import
 | File | Contenuto |
 |---|---|
 | `pixlib.py` | tela a livelli: forme, timbri ASCII, ombreggiatura a smusso con luce dall'alto a sinistra, linee interne tra le parti, contorno colorato |
-| `palette.py` | palette del progetto: rampe da 4 toni con ombre fredde e luci calde; squadre, capelli, carnagioni, materiali |
+| `palette.py` | rampe dei personaggi generati, da 4 toni con ombre fredde e luci calde; squadre, capelli, carnagioni, materiali |
 | `units.py` | personaggi chibi delle 6 classi, composti da parti (corpo, abiti, copricapo, arma) |
-| `tiles3d.py` | texture della mappa 3D: sommità 16x16 con lastre e placche di Voronoi e rumore a grana grossa, fianchi con variante "bordo che ricade", decorazioni, fondale |
+| `tiles3d.py` | mappa del mondo di riserva e, non più usati dal client, i vecchi terreni 16x16 e il vecchio fondale |
 | `font.py` | font bitmap originale proporzionale (cella di 11 px, accenti italiani e simboli dell'interfaccia), esportato come BMFont `.fnt` + PNG |
 | `tiles.py` | caselle isometriche 2:1 (rombo 32x16, 8 px per livello) dei 6 terreni, fianchi stratificati, sovrapposizioni (evidenziazione, cursore, freccia, ombra) |
-| `build.py` | scrive gli atlanti `terrain.png` e `units.png`, i metadati `units.json` e le cornici dell'interfaccia `ui_*.png` |
+| `font15.py` | font dei testi, alto 15 px |
+| `decor.py` | vegetazione, sassi e cristalli per ambiente: `decor.png` e `decor.json` |
+| `backdrop.py` | i cinque fondali 960x540 |
+| `frames.py` | cornici, pulsanti, barre, caselle di spunta e logo in `client/assets/ui/` |
+| `worldmap2x.py` | mappa della campagna raddoppiata a 960x544 |
+| `master_palette.py` | riduce tutta la grafica a 256 colori (k-means in OKLab): `palette.png`, `palette_lut.png`, `docs/palette.gpl`. Va lanciato per ultimo |
+| `build.py` | lancia tutti i generatori, in parallelo dove si può, e la palette alla fine |
 | `preview.py` | anteprima ingrandita degli sprite |
 
 ## Atlante dei personaggi

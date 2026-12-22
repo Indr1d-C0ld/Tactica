@@ -6,6 +6,7 @@ Uso: python3 tools/pixelart/build.py
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -18,6 +19,7 @@ import tiles  # noqa: E402
 import tiles3d  # noqa: E402
 import units  # noqa: E402
 import font  # noqa: E402
+import font15  # noqa: E402
 import vfx  # noqa: E402
 from pixlib import hexc  # noqa: E402
 
@@ -86,29 +88,22 @@ def scaled(img: Image.Image, k: int = 2) -> Image.Image:
     return img.resize((img.width * k, img.height * k), Image.NEAREST)
 
 
-def build_ui():
-    cream, cream_d = hexc("#f2e3b8"), hexc("#a3895a")
-    gold_l, gold_d = hexc("#f6d27a"), hexc("#8a5a24")
-    scaled(window_texture(16, hexc("#2b3a66"), hexc("#18213f"), cream, cream_d)).save(OUT / "ui_window.png")
-    scaled(window_texture(12, hexc("#3a4f86"), hexc("#25335c"), cream, cream_d)).save(OUT / "ui_button.png")
-    scaled(window_texture(12, hexc("#5470b4"), hexc("#34487f"), (255, 250, 220, 255), gold_l)).save(OUT / "ui_button_hover.png")
-    scaled(window_texture(12, hexc("#18223f"), hexc("#22305a"), cream_d, cream)).save(OUT / "ui_button_pressed.png")
-    scaled(window_texture(12, hexc("#30323c"), hexc("#25272f"), hexc("#7a7468"), hexc("#4a4640"))).save(OUT / "ui_button_disabled.png")
-    scaled(window_texture(12, hexc("#101830"), hexc("#141e3a"), gold_d, gold_l)).save(OUT / "ui_field.png")
-    print("ui_*.png")
-
-
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
+    # Pezzi indipendenti, uno per processo. La palette viene per ultima: legge
+    # tutto il resto e riscrive le cornici nei suoi colori.
+    here = Path(__file__).parent
+    jobs = [subprocess.Popen([sys.executable, str(here / f)]) for f in ("decor.py", "backdrop.py", "frames.py", "worldmap2x.py")]
     tiles.atlas().save(OUT / "terrain.png")
-    tiles3d.atlas().save(OUT / "terrain3d.png")
-    tiles3d.backdrop().save(OUT / "backdrop.png")
     tiles3d.worldmap().save(OUT / "worldmap.png")
     vfx.atlas().save(OUT / "vfx.png")
-    print("terrain.png, terrain3d.png")
+    print("terrain.png, worldmap.png, vfx.png")
     build_units()
-    build_ui()
     font.build(OUT / "fonts")
+    font15.build(OUT / "fonts")
+    if any([j.wait() for j in jobs]):
+        sys.exit("grafica non generata: vedi l'errore qui sopra")
+    subprocess.run([sys.executable, str(here / "master_palette.py")], check=True)
 
 
 if __name__ == "__main__":

@@ -6,9 +6,39 @@ const ACCENT := Color(0.95, 0.78, 0.35)
 const MUTED := Color(0.65, 0.68, 0.75)
 const BAD := Color(0.95, 0.4, 0.35)
 const GOOD := Color(0.45, 0.85, 0.5)
-## Dimensioni del font bitmap (cella di 11 px): 2x per il testo, 3x per i titoli.
-const FONT_M := 22
-const FONT_L := 33
+## Caratteri bitmap a 960x540: 15 pixel per il testo, il doppio per i titoli,
+## 11 (altro disegno, `small_font`) per le didascalie.
+const FONT_M := 15
+const FONT_L := 30
+const FONT_S := 11
+
+
+static var _fonts := {}
+
+
+## Font bitmap del gioco, ingrandibile solo per numeri interi.
+static func font(name: String) -> FontFile:
+	if not _fonts.has(name):
+		var f: FontFile = load("res://assets/fonts/%s.fnt" % name)
+		f.fixed_size_scale_mode = TextServer.FIXED_SIZE_SCALE_INTEGER_ONLY
+		f.antialiasing = TextServer.FONT_ANTIALIASING_NONE
+		_fonts[name] = f
+	return _fonts[name]
+
+
+static func small_font() -> FontFile:
+	return font("tactica")
+
+
+## Testi fitti (diario, statistiche) nel carattere piccolo.
+static func make_small(c: Control) -> void:
+	if c is RichTextLabel:
+		for k in ["normal", "bold", "italics", "bold_italics", "mono"]:
+			c.add_theme_font_override(k + "_font", small_font())
+			c.add_theme_font_size_override(k + "_font_size", FONT_S)
+	else:
+		c.add_theme_font_override("font", small_font())
+		c.add_theme_font_size_override("font_size", FONT_S)
 
 
 static func label(text: String, size := 0, color := Color(0, 0, 0, 0)) -> Label:
@@ -17,6 +47,8 @@ static func label(text: String, size := 0, color := Color(0, 0, 0, 0)) -> Label:
 	if size > 0:
 		# Le dimensioni richieste vengono ricondotte a multipli interi del font.
 		l.add_theme_font_size_override("font_size", FONT_L if size >= 24 else FONT_M)
+	if size > 0 and size < 14:
+		make_small(l)
 	if color.a > 0:
 		l.add_theme_color_override("font_color", color)
 	if text.length() > 60:
@@ -42,19 +74,25 @@ static func button(text: String, action: Callable) -> Button:
 	return b
 
 
-static func hbox(sep := 8) -> HBoxContainer:
+## Pulsante accanto a un'icona: resta della sua altezza invece di allungarsi.
+static func low(b: Button) -> Button:
+	b.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	return b
+
+
+static func hbox(sep := 6) -> HBoxContainer:
 	var h := HBoxContainer.new()
 	h.add_theme_constant_override("separation", sep)
 	return h
 
 
-static func vbox(sep := 6) -> VBoxContainer:
+static func vbox(sep := 4) -> VBoxContainer:
 	var v := VBoxContainer.new()
 	v.add_theme_constant_override("separation", sep)
 	return v
 
 
-static func panel(child: Control, pad := 12) -> PanelContainer:
+static func panel(child: Control, pad := 4) -> PanelContainer:
 	var p := PanelContainer.new()
 	var m := MarginContainer.new()
 	for side in ["left", "right", "top", "bottom"]:
@@ -79,7 +117,7 @@ static func line_edit(placeholder: String, text := "", secret := false) -> LineE
 	e.placeholder_text = placeholder
 	e.text = text
 	e.secret = secret
-	e.custom_minimum_size = Vector2(260, 0)
+	e.custom_minimum_size = Vector2(200, 0)
 	return e
 
 
@@ -92,6 +130,37 @@ static func option(items: Array, selected := 0) -> OptionButton:
 	if items.size() > 0:
 		o.select(clampi(selected, 0, items.size() - 1))
 	return o
+
+
+## Finestra al centro, sopra un velo: `content` dentro, `title` in testa.
+## Restituisce il nodo da liberare per chiuderla; Esc e «Chiudi» lo fanno da soli.
+static func modal(parent: Control, title: String, content: Control, closing := "Chiudi") -> Control:
+	var veil := ColorRect.new()
+	veil.color = Color(0.04, 0.04, 0.1, 0.6)
+	parent.add_child(veil)
+	full_rect(veil)
+	veil.z_index = 50
+	var center := CenterContainer.new()
+	veil.add_child(center)
+	full_rect(center)
+	var box := vbox(6)
+	box.add_child(label(title, 0, ACCENT))
+	box.add_child(HSeparator.new())
+	box.add_child(content)
+	var row := hbox()
+	row.alignment = BoxContainer.ALIGNMENT_END
+	var b := button(closing, func() -> void: veil.queue_free())
+	var esc := Shortcut.new()
+	var key := InputEventKey.new()
+	key.keycode = KEY_ESCAPE
+	esc.events = [key]
+	b.shortcut = esc
+	b.shortcut_in_tooltip = false
+	row.add_child(b)
+	box.add_child(row)
+	center.add_child(panel(box))
+	veil.set_meta("row", row)
+	return veil
 
 
 static func clear(node: Node) -> void:

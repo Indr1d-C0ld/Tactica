@@ -1,13 +1,16 @@
-// Sommità animate (acqua, lava): scorre fra 3 fotogrammi affiancati nell'atlante.
+// Acqua, lava e cascate: scorre fra i fotogrammi affiancati dipinti dal motore.
 shader_type spatial;
 render_mode unshaded, cull_disabled;
 
-uniform sampler2D atlas : source_color, filter_nearest_mipmap;
-uniform float cell_u = 0.25;
-uniform float fps = 2.0;
+uniform sampler2D atlas : source_color, filter_nearest;
+uniform float frames = 4.0;
+uniform float fps = 5.0;
 
 void fragment() {
-	float f = floor(mod(TIME * fps + COLOR.a * 3.0, 3.0));
-	vec4 c = texture(atlas, UV + vec2(f * cell_u, 0.0));
-	ALBEDO = c.rgb * COLOR.rgb;
+	float f = floor(mod(TIME * fps, frames));
+	vec4 c = texture(atlas, UV + vec2(f / frames, 0.0));
+	if (c.a < 0.5) {
+		discard;
+	}
+	ALBEDO = c.rgb;
 }

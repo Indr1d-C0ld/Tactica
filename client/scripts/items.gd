@@ -122,11 +122,11 @@ static func icon(key_or_icon: String) -> Texture2D:
 	return at
 
 
-## Riquadro con l'icona ingrandita 2× e una cornice del colore della rarità.
+## Riquadro con l'icona e una cornice del colore della rarità.
 static func icon_box(key: String) -> Control:
 	var tr := TextureRect.new()
 	tr.texture = icon(key)
-	tr.custom_minimum_size = Vector2(64, 64)
+	tr.custom_minimum_size = Vector2(36, 36)
 	tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	tr.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	tr.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
@@ -137,6 +137,7 @@ static func icon_box(key: String) -> Control:
 	sb.set_border_width_all(2)
 	panel.add_theme_stylebox_override("panel", sb)
 	panel.add_child(tr)
+	panel.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 	return panel
 
 

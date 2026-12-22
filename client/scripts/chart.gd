@@ -22,8 +22,8 @@ func _draw() -> void:
 	var font := get_theme_default_font()
 	var fs := 22
 	var area := Rect2(Vector2(70, 30), size - Vector2(84, 58))
-	draw_rect(Rect2(Vector2.ZERO, size), Color(0.06, 0.07, 0.11, 0.85))
-	draw_rect(Rect2(Vector2.ZERO, size), Color(0.95, 0.78, 0.35, 0.5), false, 2.0)
+	draw_rect(Rect2(Vector2.ZERO, size), Color("0e1230"))
+	draw_rect(Rect2(Vector2.ZERO, size), Color("b57c2c"), false, 1.0)
 	if title != "":
 		draw_string(font, Vector2(10, 22), title, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(0.85, 0.87, 0.92))
 	if values.is_empty():

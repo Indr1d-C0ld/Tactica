@@ -2,27 +2,22 @@
 
 Il progetto Godot 4.7 è in `client/`; l'estensione Rust (GDExtension) che porta `tactica-core` dentro Godot è in `client-ext/`.
 
-La battaglia è in **3D ruotabile** con estetica **VGA/SVGA**:
+Il gioco è disegnato a **960×540 pixel**, 16:9, con **256 colori**:
 
-- **Mappa:** colonne di caselle con texture pixel-art a 32×32 (PixelLab), con mipmap per le viste lontane e un filo di 1 pixel fra le sommità che rende leggibile la griglia; acqua e lava animate; cespugli e sassi come sprite.
+- **Schermo:** ogni pixel del gioco è un quadrato di pixel dello schermo (×2 su 1920×1080, ×4 su 3840×2160). Se l'ingrandimento intero lascerebbe bordi troppo larghi si riempie la finestra. Alla prima partenza il client sceglie da solo fra finestra e schermo intero; F11 o il pulsante «Schermo» cambiano, e la scelta resta in `user://view.cfg`.
+- **Palette:** l'ultimo passaggio (`shaders/palette.gdshader`) porta ogni pixel sul colore più vicino fra i 256 di `assets/palette.png`, con una tabella 64×64×64 già calcolata.
+- **Mappa:** un'isola sospesa in isometria 2:1. La casella è un rombo di 32×16 pixel e un livello di altezza vale 10 pixel. Il terreno lo dipinge l'estensione Rust (`client-ext/src/paint.rs`), una volta per ciascuna delle quattro viste: sommità, fianchi, bordi sfumati fra terreni diversi, ombre, cascate e quattro fotogrammi per acqua e lava.
+- **Vegetazione:** 69 disegni, scelti in base all'ambiente. Quelli che coprono un'unità o una casella evidenziata diventano trasparenti; se è il rilievo a coprire un'unità, se ne vede la sagoma col colore della squadra.
 - **Personaggi:** sprite chibi verticali. A seconda dell'angolo da cui li guardi mostrano la vista frontale o posteriore, specchiata quando serve.
-- **Telecamera:** ortogonale e orbitale, con inclinazione tra 20° e 70° e zoom limitato fra un primo piano e la mappa intera. La rotazione si ferma sempre su una delle quattro viste isometriche (45°, 135°, 225°, 315°): anche dopo l'orbita col tasto centrale la vista torna alla diagonale più vicina, così la mappa non appare mai "dritta" e deformata.
-- **Stili di resa** (F2 o il pulsante dello stile; la scelta resta salvata):
-  - **Nitido** (predefinito): risoluzione piena, la pixel-art dei terreni si vede per intero;
-  - **Pixel:** 1/2 della finestra, pixel più grossi, senza filtro;
-  - **SVGA:** 1/2 della finestra, con 10 livelli per canale e retino;
-  - **VGA:** 1/3 della finestra, con 6 livelli per canale e retino di Bayer.
-
-  Negli stili ridotti l'immagine viene ingrandita senza sfocatura.
+- **Telecamera:** ortogonale, agganciata ai pixel, con zoom per numeri interi. La rotazione si ferma sempre su una delle quattro viste isometriche. Il tasto centrale orbita e inclina: solo durante l'inclinazione i pixel del terreno non sono più quadrati.
 - **Caselle evidenziate:** all'inizio del proprio turno compaiono subito, in azzurro, le caselle raggiungibili. Scegliendo un'abilità tutta la sua portata si colora di rosso (pieno dove c'è un'unità, tenue altrove); per gli oggetti in verde. Le caselle pulsano e hanno un bordo chiaro, visibili su ogni terreno.
 - **Sopra la scena:** barre degli HP, colore di squadra e numeri fluttuanti, sempre leggibili.
 
 Le texture vengono da `tools/pixelart` (vedi il suo README). Tutto è pixel-art originale:
 
-- **Font:** bitmap disegnato a pixel (Tactica Pixel), ingrandito solo per multipli interi.
-- **Finestre:** cornici con angoli arrotondati e bordo crema.
-- **Terreni:** lastre e placche irregolari, erba che ricade sui fianchi, ciuffi e cespugli.
-- **Fondale:** cielo al crepuscolo con nuvole e montagne (PixelLab).
+- **Font:** due bitmap disegnati a pixel, uno da 15 pixel per i testi e uno da 11 per le note; i titoli sono il primo raddoppiato.
+- **Finestre:** cornici d'oro sbalzato su blu notte, con borchie agli angoli.
+- **Fondali:** uno per ambiente (prateria, palude, altopiano, deserto, vulcano), con cielo, monti e un mare di nuvole.
 - **Personaggi:** sprite PixelLab diversi per classe e popolo; ritratti 64×64 nella scheda dell'unità e nel roster.
 - **Effetti:** animazioni PixelLab a 64×64, disegnate con pixel più fini degli sprite per restare ampie circa una casella e mezza.
 
@@ -139,7 +134,7 @@ Il pacchetto Windows è stato provato con Wine, offline e contro un server local
 ![Pannello admin](img/admin_panoramica.png)
 ![Gestione di un utente](img/admin_utente.png)
 - **Battaglia:**
-  - **Mappa:** isometrica, scalata alla finestra.
+  - **Mappa:** isometrica, al centro fra i due pannelli.
   - **Pannello sinistro:** scheda dell'unità attiva (o di quella sotto il mouse) e azioni: muovi, abilità con costo in MP, fine turno con scelta della direzione, suggerimento dell'IA, abbandono.
   - **Anteprima al passaggio sul bersaglio:** area d'effetto, danni e probabilità di colpire per ogni unità, avviso se l'azione viola uno statuto.
   - **Registro degli eventi** in italiano, con numeri fluttuanti per danni, cure, mancati, sanzioni e livelli.
@@ -152,7 +147,7 @@ Comandi:
 - Q/E o i pulsanti ⟲/⟳ ruotano di 90°, da una vista isometrica all'altra; R o "Vista" riporta la vista iniziale;
 - rotella per lo zoom;
 - tasto centrale trascinato: orbita e inclinazione (con Maiusc sposta la vista);
-- F2 cambia stile grafico.
+- F11 passa da finestra a schermo intero.
 
 ## Divisione dei compiti
 

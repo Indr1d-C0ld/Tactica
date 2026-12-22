@@ -44,7 +44,9 @@ Tutto è originale: regole, storia, nomi, grafica, musica ed effetti sonori. Mus
 - **9 Statuti** estratti a sorte (per esempio «Niente cure» o «Divieto di colpire dall'alto»). Chi li viola viene sospeso e poi espulso.
 - **8 status alterati:** veleno, sonno, silenzio, lentezza, radici, rapidità, egida, rigenerazione.
 - **Anteprima del danno** e **suggerimento dell'IA** per ogni mossa.
-- **Telecamera:** quattro viste isometriche, inclinazione, zoom. Quattro stili di resa: nitido (predefinito), pixel, SVGA e VGA (con retino).
+- **Telecamera:** quattro viste isometriche, inclinazione, zoom.
+- **Pixel art a 960×540 in 256 colori:** una sola palette per tutto lo schermo e ingrandimento per numeri interi, a finestra o a schermo intero. Il terreno è dipinto pixel per pixel per ogni mappa: erba che ricade sui bordi, strati di roccia, cascate, lava, ombre portate. Ogni ambiente ha la sua vegetazione e il suo cielo.
+- **Niente nasconde il campo:** gli alberi che coprirebbero un'unità o una casella evidenziata diventano trasparenti.
 - **Caselle evidenziate:** raggiungibili in azzurro a inizio turno, portata di attacchi e incantesimi in rosso, oggetti in verde.
 
 ### Progressione
@@ -99,14 +101,20 @@ Tutto è originale: regole, storia, nomi, grafica, musica ed effetti sonori. Mus
 | *Missione cooperativa: caccia al campione* | *Stanza di missione con due giocatori* |
 | ![Deserto con pinnacoli](docs/img/deserto.png) | ![Anteprima](docs/img/anteprima.png) |
 | *Deserto con pinnacoli di roccia* | *Anteprima di un'abilità* |
-| ![Stile SVGA](docs/img/stile_svga.png) | ![Negozio](docs/img/negozio.png) |
-| *Stile SVGA* | *Negozio con le icone degli oggetti* |
+| ![Accesso](docs/img/accesso.png) | ![Negozio](docs/img/negozio.png) |
+| *Schermata di accesso* | *Negozio con le icone degli oggetti* |
+| ![Palude](docs/img/palude.png) | ![Altopiano](docs/img/altopiano.png) |
+| *Palude* | *Altopiano innevato* |
 | ![Roster](docs/img/roster.png) | ![Bottega](docs/img/bottega.png) |
 | *Roster: equipaggiamento e borsa di battaglia* | *Bottega: forgia e alchimia* |
 
-La telecamera ruota, si inclina e cambia stile di resa:
+Le quattro viste della stessa mappa:
 
 ![Telecamera](docs/img/telecamera.gif)
+
+I 256 colori del gioco (anche in [formato GIMP](docs/palette.gpl), che si apre pure con Aseprite e Krita):
+
+![Palette](docs/img/palette.png)
 
 I personaggi delle dodici classi, fatti con PixelLab (riposo, azione, KO e camminata; il blu diventa il colore della squadra):
 
@@ -130,7 +138,7 @@ Le icone degli oggetti: 37 basi, 16 leggendari, 32 consumabili (pozioni, bombe, 
 | Q / E | ruota la mappa fra le quattro viste isometriche |
 | rotella | zoom |
 | tasto centrale | orbita; con Maiusc sposta la vista |
-| F2 | cambia stile: nitido, pixel, SVGA, VGA |
+| F11 | finestra o schermo intero (la scelta resta salvata) |
 | «Fine turno» | sempre in fondo al pannello; poi si sceglie dove guardare |
 | «Mossa IA» | fa giocare all'IA la prossima mossa dell'unità |
 | «Abbandona» | resa, con un secondo clic di conferma |
@@ -261,7 +269,7 @@ I pacchetti per i giocatori includono il motore [Godot Engine](https://godotengi
 
 **Tactica** is an original turn-based fantasy tactics game with pixel art, playable solo, co-op or competitively on a self-hosted server. The game text is in Italian.
 
-- **Isometric battles** on seeded procedural maps with height, with four isometric views. Crisp full-resolution pixel art by default, plus optional VGA and SVGA era styles (with Bayer dithering). Reachable tiles and attack/spell ranges are highlighted.
+- **Isometric battles** on seeded procedural maps with height, with four isometric views. Pixel art at 960×540 in a single 256-colour palette, scaled by whole numbers; terrain is painted pixel by pixel for every map, and trees fade when they would hide a unit or a highlighted tile. Reachable tiles and attack/spell ranges are highlighted.
 - **Statutes:** random battle rules; breaking one gets a unit suspended, then expelled.
 - **Progression:** 12 classes, 75 class abilities, 32 consumables (potions, bombs, spell scrolls) and procedurally generated gear. Abilities are learned from equipment and mastered with resonance points.
 - **Reconnect:** drop out or close the game and you resume the same battle; solo matches wait for you for an hour.

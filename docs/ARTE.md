@@ -1,6 +1,6 @@
 # Grafica: specifiche per il pixel artist
 
-Tutta la grafica del gioco è originale. Il font e la grafica di riserva sono generati da `tools/pixelart` (vedi il suo README). Personaggi (anche per popolo), ritratti, icone, terreni, interfaccia, effetti, fondale e mappa del mondo sono fatti con [PixelLab](https://pixellab.ai): le immagini scaricate sono nel repository e il gioco non ha bisogno di PixelLab per funzionare. Questa pagina spiega anche come sostituire la grafica con altra disegnata a mano, senza toccare il codice del client.
+Tutta la grafica del gioco è originale. Lo schermo è di **960×540 pixel in 256 colori** ([palette.gpl](palette.gpl), per GIMP, Aseprite e Krita): un disegno nuovo può usare altri colori, ma a schermo ognuno diventa il più vicino della palette. Font, cornici, vegetazione, fondali e grafica di riserva sono generati da `tools/pixelart` (vedi il suo README); il terreno è dipinto da `client-ext/src/paint.rs`. Personaggi (anche per popolo), ritratti, icone, effetti e mappa del mondo sono fatti con [PixelLab](https://pixellab.ai): le immagini scaricate sono nel repository e il gioco non ha bisogno di PixelLab per funzionare. Questa pagina spiega anche come sostituire la grafica con altra disegnata a mano, senza toccare il codice del client.
 
 ## Grafica fatta con PixelLab
 
@@ -31,7 +31,7 @@ Secondo i termini di servizio di PixelLab (sezione 3.3), le immagini generate ap
 
 **Effetti delle abilità** (`tools/pixelart/pixellab/vfx/`): fatti con il laboratorio degli effetti di PixelLab (`vfx_workbench`), che li disegna da parti regolabili senza consumare generazioni: arco della lama, stella d'impatto, esplosione di fuoco, schegge di ghiaccio, saetta, colonna di luce, croci di cura, frecce su e giù, bolle di veleno, energia che converge (risucchio) e la freccia in volo. `python3 tools/pixelart/pixellab_vfx.py` scrive `client/assets/override/vfx.png`: celle 64×64, 8 fotogrammi per riga, centrati sull'origine dell'effetto.
 
-**Fondale e freccia dell'unità attiva** (`tools/pixelart/pixellab/scene/`): cielo al crepuscolo con montagne (256×144, Pro Flash) e freccia dorata (32×32, Pixflux). `python3 tools/pixelart/pixellab_scene.py` li installa in `client/assets/override/` (`backdrop.png` e una copia di `terrain.png` con la nuova freccia).
+**Freccia dell'unità attiva** (`tools/pixelart/pixellab/scene/`): dorata, 32×32, Pixflux. `python3 tools/pixelart/pixellab_scene.py` la installa in `client/assets/override/` in una copia di `terrain.png`.
 
 **Icone degli oggetti** (`tools/pixelart/pixellab/icons/`): una icona 32×32 per ognuna delle 37 basi, dei 16 leggendari e dei 32 consumabili (`use_<codice>`), per stivali e corno (oggetti del catalogo classico) e per il sacchetto del bottino a terra: 88 in tutto.
 
@@ -43,20 +43,9 @@ PIXELLAB_TOKEN=... python3 tools/pixelart/pixellab_icons.py generate
 python3 tools/pixelart/pixellab_icons.py atlas
 ```
 
-**Terreni** (`tools/pixelart/pixellab/terrain/`): tessere 32×32 fatte con `create_tiles_pro` (sommità e fianchi) e decorazioni fatte con Pixen (alberello, cespuglio, sassi, ciuffo d'erba). `python3 tools/pixelart/pixellab_terrain.py` compone `client/assets/override/terrain3d.png` con celle da 32:
-- **sommità:** una tessera base per terreno, con le rotazioni come varianti perché lo stile resti uniforme;
-- **bordi:** tolti dalle sommità, così le caselle vicine si fondono;
-- **acqua e lava:** tre fotogrammi ottenuti facendo scorrere la tessera;
-- **fianchi:** ripuliti dal bordo chiaro.
+**Non più usati dal client:** le tessere 32×32 dei terreni (`pixellab/terrain/`), i pannelli dell'interfaccia (`pixellab/ui/`) e il fondale (`pixellab/scene/backdrop.png`). Dal passaggio a 960×540 li sostituiscono `client-ext/src/paint.rs`, `frames.py` e `backdrop.py`; gli originali restano nel repository con i loro script.
 
-La mappa 3D ricava la dimensione della cella dall'atlante, quindi funziona sia con le celle da 16 del generatore sia con quelle da 32.
-
-**Interfaccia** (`tools/pixelart/pixellab/ui/`): due pannelli fatti con `create_ui_asset`, uno per la finestra con cornice dorata decorata e uno per il pulsante a bordo fine. `python3 tools/pixelart/pixellab_ui.py` scrive in `client/assets/override/`:
-- **finestra:** ritagliata, a 9 parti con margine 18;
-- **pulsante:** compattato a 24×24, con margine 9;
-- **varianti** (passaggio del mouse, premuto, disattivato, campo di testo): ricavate variando luminosità e saturazione.
-
-**Mappa del mondo** (`tools/pixelart/pixellab/worldmap/`): pergamena 480×272 fatta con lo strumento «Pro» di PixelLab, usando la mappa generata come riferimento per la disposizione delle cinque regioni da ovest a est. È installata come `client/assets/override/worldmap.png`; le tappe della campagna (`server/src/campaign.rs`) sono posizionate sui punti di riferimento del disegno (tempio, oasi, fortezza di lava, Sala dei Custodi). I nomi delle regioni compaiono in targhe in fondo a ogni fascia.
+**Mappa del mondo** (`tools/pixelart/pixellab/worldmap/`): pergamena 480×272 fatta con lo strumento «Pro» di PixelLab, usando la mappa generata come riferimento per la disposizione delle cinque regioni da ovest a est. `worldmap2x.py` la raddoppia a 960×544 con Scale2x, aggiunge il dettaglio fine e la installa come `client/assets/override/worldmap.png`; le tappe della campagna (`server/src/campaign.rs`) sono posizionate sui punti di riferimento del disegno (tempio, oasi, fortezza di lava, Sala dei Custodi). I nomi delle regioni compaiono in targhe in fondo a ogni fascia.
 
 Il primo comando genera solo le icone mancanti; il secondo compone `client/assets/items.png` e l'indice `items.json`. Per rifare un'icona basta cancellarne il PNG e rilanciare `generate`.
 
@@ -105,15 +94,15 @@ Lo script scrive `client/assets/override/units.png`. Ho verificato che il foglio
 
 | File | Formato |
 |---|---|
-| `terrain3d.png` | celle 16×16. Righe per terreno: Erba, Pietra, Sabbia, Acqua, Lava, Boscaglia. Colonne 0-2: sommità (varianti; per acqua e lava, tre fotogrammi d'animazione). Colonna 3: fianco (8 righe per livello). Colonna 4: fianco del livello più alto, con il bordo che ricade. Riga 6: cespuglio A, cespuglio B, sassi, ciuffo d'erba |
+| `decor.png` + `decor.json` | vegetazione e sassi, di misura libera: il JSON dà per ogni disegno il riquadro nell'atlante; il piede sta al centro del bordo inferiore |
 | `terrain.png` | celle 32×32; dalla riga 6 servono la freccia sopra l'unità attiva (colonna 2) |
 | `vfx.png` | celle quadrate (32 per il generato, 64 per PixelLab: lato = altezza / 12), fino a 8 fotogrammi per riga. Righe: slash, arrow (proiettile nel fotogramma 0), impact, fire, ice, thunder, holy, heal, buff, debuff, poison, drain. Il client conta da solo i fotogrammi non vuoti |
-| `backdrop.png` | fondale dietro la mappa, di qualsiasi misura 16:9 (riempie lo schermo mantenendo le proporzioni) |
+| `backdrop_<ambiente>.png` | 960×540, cielo dietro la mappa: `meadow`, `marsh`, `highlands`, `desert`, `volcano` |
 | `portraits.png` | ritratti 64×64: colonna = classe, riga = popolo * 2 + squadra |
 | `units_people.png` | 11 fotogrammi da 32 per riga, riga = (classe * 5 + popolo) * 2 + squadra |
-| `worldmap.png` | 480×270, pergamena della mappa del mondo; le tappe sono in coordinate 0..1 (`server/src/campaign.rs`) |
-| `ui_window.png` | 32×32, cornice a 9 parti con margine 8 |
-| `ui_button*.png`, `ui_field.png` | 24×24, cornici a 9 parti con margine 6 |
+| `worldmap.png` | 960×544, pergamena della mappa del mondo; le tappe sono in coordinate 0..1 (`server/src/campaign.rs`) |
+| `ui/*.png` | cornici a 9 parti; i margini stanno in `FRAMES` in `client/scripts/main.gd` (non passano da `override/`) |
+| `fonts/tactica15.fnt` e `.png` | font dei testi, alto 15 pixel |
 | `fonts/tactica.fnt` e `.png` | font BMFont con cella di 11 pixel (righe 0-1 per gli accenti delle maiuscole, linea di base sotto la riga 8) |
 
 ## Audio

@@ -39,31 +39,36 @@ var _ach_view: VBoxContainer
 var _admin_view: VBoxContainer
 ## Messaggio del giorno e avviso di manutenzione.
 var _notice: Label
+var _dialog: Control
 
 
 func _ready() -> void:
-	var root := UI.vbox(8)
+	add_child(main.backdrop("highlands", 0.35))
+	var root := UI.vbox(5)
 	UI.full_rect(root)
 	var m := MarginContainer.new()
 	UI.full_rect(m)
 	for side in ["left", "right", "top", "bottom"]:
-		m.add_theme_constant_override("margin_" + side, 16)
+		m.add_theme_constant_override("margin_" + side, 6)
 	add_child(m)
 	m.add_child(root)
 
-	var head := UI.hbox(16)
-	head.add_child(UI.label("Tactica", 26, UI.ACCENT))
+	var head := UI.hbox(6)
 	_header = UI.label("", 16)
 	_header.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_header.clip_text = true
 	head.add_child(_header)
 	var audio := UI.button("Audio: sì" if Sfx.enabled else "Audio: no", func() -> void: pass)
 	audio.pressed.connect(func() -> void:
 		Sfx.set_enabled(not Sfx.enabled)
 		audio.text = "Audio: sì" if Sfx.enabled else "Audio: no")
 	head.add_child(audio)
+	head.add_child(UI.button("Schermo", func() -> void: main.set_fullscreen(not main.is_fullscreen())))
 	head.add_child(UI.button("Account", _account_dialog))
 	head.add_child(UI.button("Esci", _logout))
-	root.add_child(head)
+	var bar := UI.panel(head, 0)
+	bar.theme_type_variation = "BarPanel"
+	root.add_child(bar)
 	_notice = UI.label("", 16, UI.ACCENT)
 	_notice.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_notice.visible = false
@@ -191,17 +196,14 @@ func reload() -> void:
 
 ## Finestra dell'account: cambio della password e cancellazione dell'account.
 func _account_dialog() -> void:
-	var win := AcceptDialog.new()
-	win.title = "Account di " + str(me.get("username", ""))
-	win.ok_button_text = "Chiudi"
-	var box := UI.vbox(8)
+	var box := UI.vbox(5)
 	box.add_child(UI.label("Cambia password", 16, UI.ACCENT))
 	var old := UI.line_edit("Password attuale", "", true)
 	var new1 := UI.line_edit("Nuova password (almeno 8 caratteri)", "", true)
 	var new2 := UI.line_edit("Ripeti la nuova password", "", true)
 	var msg := UI.label("", 14, UI.MUTED)
 	msg.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	msg.custom_minimum_size = Vector2(520, 0)
+	msg.custom_minimum_size = Vector2(420, 0)
 	for e in [old, new1, new2]:
 		box.add_child(e)
 	var row := UI.hbox()
@@ -233,7 +235,6 @@ func _account_dialog() -> void:
 			return
 		var r := await Net.request(HTTPClient.METHOD_DELETE, "/api/me", {"password": pw.text})
 		if int(r.status) == 200:
-			win.hide()
 			Net.token = ""
 			Net.ws_close()
 			main.show_login()
@@ -241,12 +242,7 @@ func _account_dialog() -> void:
 			msg.text = Net.error_text(r)))
 	box.add_child(row2)
 	box.add_child(msg)
-	win.add_child(box)
-	win.visibility_changed.connect(func() -> void:
-		if not win.visible:
-			win.queue_free())
-	add_child(win)
-	win.popup_centered()
+	_dialog = UI.modal(self, "Account di " + str(me.get("username", "")), box)
 
 
 func _logout() -> void:
@@ -259,7 +255,8 @@ func _logout() -> void:
 func _build_play() -> void:
 	UI.clear(_play)
 	var world := UI.button("Campagna: le Terre di Velmara", func() -> void: main.show_world())
-	world.custom_minimum_size = Vector2(0, 54)
+	world.theme_type_variation = "MainButton"
+	world.custom_minimum_size = Vector2(0, 32)
 	_play.add_child(world)
 	_play.add_child(HSeparator.new())
 	_play.add_child(UI.label("Scegli fino a %d unità e una modalità." % MAX_PARTY, 16))
@@ -374,8 +371,12 @@ func _build_roster() -> void:
 
 func _unit_panel(u: Dictionary) -> Control:
 	var id := int(u["id"])
-	var outer := UI.hbox(14)
-	outer.add_child(Sprites.portrait(str(u["class"]), 0, str(u["name"]), 3, str(u.get("people", "human"))))
+	var outer := UI.hbox(10)
+	var frame := PanelContainer.new()
+	frame.theme_type_variation = "SlotPanel"
+	frame.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	frame.add_child(Sprites.portrait(str(u["class"]), 0, str(u["name"]), 2, str(u.get("people", "human"))))
+	outer.add_child(frame)
 	var box := UI.vbox(4)
 	box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	outer.add_child(box)
@@ -546,7 +547,7 @@ func _build_shop() -> void:
 	_shop.add_child(UI.label("Monete: %d" % int(inventory.get("coins", 0)), 18, UI.ACCENT))
 	var grid := GridContainer.new()
 	grid.columns = 6
-	grid.add_theme_constant_override("h_separation", 14)
+	grid.add_theme_constant_override("h_separation", 12)
 	for h in ["", "Oggetto", "Slot", "Effetti", "Prezzo", ""]:
 		grid.add_child(UI.label(h, 0, UI.MUTED))
 	for it in Net.items.values():
@@ -581,11 +582,11 @@ func _build_shop() -> void:
 		var card := RichTextLabel.new()
 		card.bbcode_enabled = true
 		card.fit_content = true
-		card.custom_minimum_size = Vector2(620, 0)
+		card.custom_minimum_size = Vector2(600, 0)
 		card.text = Items.describe(key, _ability_name) + ("   ×%d" % int(it["qty"]) if int(it["qty"]) > 1 else "")
 		row.add_child(card)
 		var price := int(Items.info(key).get("price", 0)) / 2
-		row.add_child(UI.button("Vendi (%d)" % price, func() -> void: _trade("sell", key)))
+		row.add_child(UI.low(UI.button("Vendi (%d)" % price, func() -> void: _trade("sell", key))))
 		_shop.add_child(row)
 		_shop.add_child(HSeparator.new())
 
@@ -632,10 +633,10 @@ func _build_craft() -> void:
 		name.custom_minimum_size = Vector2(380, 0)
 		name.text = Items.bb_name(key) + ("  ×%d" % int(it["qty"]) if int(it["qty"]) > 1 else "")
 		row.add_child(name)
-		row.add_child(UI.button("Smantella", func() -> void: _craft_op("salvage", key)))
+		row.add_child(UI.low(UI.button("Smantella", func() -> void: _craft_op("salvage", key))))
 		if str(Items.info(key).get("slot_key", "")) != "bag":
-			row.add_child(UI.button("Raffina", func() -> void: _craft_op("refine", key)))
-			row.add_child(UI.button("Incanta", func() -> void: _craft_op("enchant", key)))
+			row.add_child(UI.low(UI.button("Raffina", func() -> void: _craft_op("refine", key))))
+			row.add_child(UI.low(UI.button("Incanta", func() -> void: _craft_op("enchant", key))))
 		_craft.add_child(row)
 
 	_craft.add_child(HSeparator.new())
@@ -647,6 +648,7 @@ func _build_craft() -> void:
 		var first: Dictionary = tiers[0][0]
 		row.add_child(Items.icon_box(str(first["key"])))
 		var col := UI.vbox(2)
+		col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		col.add_child(UI.label(str(first["name"]).trim_suffix(" I"), 0, Items.color(str(first["rarity"]))))
 		var buttons := UI.hbox(6)
 		for t in tiers.size():
@@ -756,9 +758,7 @@ func autoplay_stats_shots() -> void:
 	_account_dialog()
 	await get_tree().create_timer(0.4).timeout
 	await main.shot("account")
-	for c in get_children():
-		if c is AcceptDialog:
-			c.hide()
+	_dialog.queue_free()
 	_tabs.current_tab = 7
 	await _ach_view.refresh()
 	await get_tree().create_timer(0.5).timeout
@@ -932,7 +932,9 @@ func _build_my_clan(tag: String, role: String) -> void:
 		set_row.add_child(UI.button("Salva motto", func() -> void: _clan_put(tag, {"motto": motto_e.text})))
 		set_row.add_child(UI.button("Rendi su invito" if bool(c["open"]) else "Apri a tutti", func() -> void: _clan_put(tag, {"open": not bool(c["open"])})))
 		_clan.add_child(set_row)
-	_clan.add_child(UI.button("Lascia il clan", func() -> void: _clan_post("/api/clans/leave", {}, "Hai lasciato il clan")))
+	var leave := UI.button("Lascia il clan", func() -> void: _clan_post("/api/clans/leave", {}, "Hai lasciato il clan"))
+	leave.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	_clan.add_child(leave)
 	_my_clan = c
 	_my_role = role
 	_coop_section()

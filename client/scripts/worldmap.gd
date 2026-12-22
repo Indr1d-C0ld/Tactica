@@ -25,10 +25,10 @@ func _ready() -> void:
 	_map = TextureRect.new()
 	_map.texture = MAP_TEX
 	_map.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-	_map.stretch_mode = TextureRect.STRETCH_SCALE
-	_map.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	_map.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	_map.offset_right = -380
+	# La mappa è più larga dello spazio libero: segue la tappa scelta e si
+	# trascina col mouse. Un pixel del disegno è sempre un pixel dello schermo.
+	_map.size = MAP_TEX.get_size()
+	_map.gui_input.connect(_drag)
 	add_child(_map)
 	_paths = Control.new()
 	_paths.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -41,7 +41,7 @@ func _ready() -> void:
 	_info = RichTextLabel.new()
 	_info.bbcode_enabled = true
 	_info.fit_content = true
-	_info.custom_minimum_size = Vector2(340, 0)
+	_info.custom_minimum_size = Vector2(SIDE - 40, 0)
 	side.add_child(_info)
 	_actions = UI.hbox()
 	side.add_child(_actions)
@@ -50,7 +50,7 @@ func _ready() -> void:
 	side.add_child(UI.button("Torna al menu", func() -> void: main.show_menu()))
 	var sp := UI.panel(UI.scroll(side))
 	sp.set_anchors_and_offsets_preset(Control.PRESET_RIGHT_WIDE)
-	sp.offset_left = -380
+	sp.offset_left = -SIDE
 	add_child(sp)
 
 	Net.ws_message.connect(_on_ws)
@@ -58,6 +58,23 @@ func _ready() -> void:
 	if main.autoplay() and not main.opts.get("autoplay_world_done", false):
 		main.opts["autoplay_world_done"] = true
 		_autoplay()
+
+
+const SIDE := 270
+
+
+func _drag(event: InputEvent) -> void:
+	if event is InputEventMouseMotion and event.button_mask & (MOUSE_BUTTON_MASK_LEFT | MOUSE_BUTTON_MASK_MIDDLE):
+		_slide(_map.position.x + event.relative.x)
+
+
+func _slide(x: float) -> void:
+	_map.position = Vector2(roundf(clampf(x, size.x - SIDE - _map.size.x, 0.0)), roundf((size.y - _map.size.y) / 2.0))
+
+
+func _follow(n: Dictionary) -> void:
+	var goal := (size.x - SIDE) / 2.0 - _node_pos(n).x
+	create_tween().tween_method(_slide, _map.position.x, goal, 0.35).set_trans(Tween.TRANS_SINE)
 
 
 func reload() -> void:
@@ -109,8 +126,8 @@ func _build_nodes() -> void:
 			var b := Button.new()
 			var locked := not bool(n["unlocked"])
 			b.text = ("★ " if bool(n["champion"]) else "") + ("✓" if bool(n["cleared"]) else ("·" if locked else "!"))
-			b.custom_minimum_size = Vector2(44, 40)
-			b.position = _node_pos(n) - Vector2(22, 20)
+			b.custom_minimum_size = Vector2(30, 26)
+			b.position = _node_pos(n) - Vector2(15, 13)
 			b.disabled = locked
 			b.tooltip_text = str(n["name"])
 			var node: Dictionary = n
@@ -140,6 +157,7 @@ func _draw_paths() -> void:
 
 func _select(n: Dictionary, reg: Dictionary) -> void:
 	selected = n
+	_follow(n)
 	var txt := "[b][color=#fc6]%s[/color][/b] — %s\n\n%s\n\n" % [reg["name"], reg["biome"], reg["intro"]]
 	txt += "[b]%s[/b]%s — difficoltà %d\n%s" % [n["name"], "  ★ campione" if bool(n["champion"]) else "",
 		int(n["difficulty"]), n["story"]]
@@ -152,7 +170,9 @@ func _select(n: Dictionary, reg: Dictionary) -> void:
 	_info.text = txt
 	UI.clear(_actions)
 	if bool(n["unlocked"]):
-		_actions.add_child(UI.button("Combatti", _fight))
+		var go := UI.button("Combatti", _fight)
+		go.theme_type_variation = "MainButton"
+		_actions.add_child(go)
 
 
 func _fight() -> void:

@@ -8,14 +8,6 @@ const Sprites := preload("res://scripts/sprites.gd")
 const UI := preload("res://scripts/ui.gd")
 const Board3D := preload("res://scripts/board3d.gd")
 const Items := preload("res://scripts/items.gd")
-const VGA_SHADER := preload("res://shaders/vga.gdshader")
-## Stili grafici: fattore di ingrandimento della risoluzione interna e livelli di colore.
-const STYLES := [
-	{"name": "Nitido", "scale": 1, "levels": 0.0, "dither": 0.0},
-	{"name": "Pixel", "scale": 2, "levels": 0.0, "dither": 0.0},
-	{"name": "SVGA", "scale": 2, "levels": 10.0, "dither": 0.8},
-	{"name": "VGA", "scale": 3, "levels": 6.0, "dither": 0.5},
-]
 const DIR_NAMES := [["N", "Nord"], ["E", "Est"], ["S", "Sud"], ["W", "Ovest"]]
 const ANNOUNCE := {
 	"Damaged": [Color(1, 0.45, 0.4), "-%d"],
@@ -62,10 +54,12 @@ var _view: TextureRect
 ## Pannelli che coprono la mappa: l'inquadratura si centra nello spazio libero fra di loro.
 var _panels: Array[Control] = []
 var _hud: Control
-const VIEW_CFG := "user://view.cfg"
-var _style := 0
 var _top: Label
 var _card: RichTextLabel
+## Barre di HP e MP disegnate sotto il ritratto.
+var _bars: Control
+var _card_unit := -1
+var _backdrop: TextureRect
 var _face: TextureRect
 var _card_head: RichTextLabel
 var _actions: VBoxContainer
@@ -78,7 +72,6 @@ var _overlay: Control
 var _dim: Control
 ## Comandi sempre visibili in fondo al pannello: fine turno, mossa dell'IA, resa.
 var _footer: VBoxContainer
-var _style_button: Button
 ## Connessione persa: si riprova finché la partita non torna o non è finita.
 var _offline := false
 var _retries := 0
@@ -114,9 +107,6 @@ func setup_local(seed: int) -> void:
 
 
 func _ready() -> void:
-	var vcfg := ConfigFile.new()
-	if vcfg.load(VIEW_CFG) == OK and not main.autoplay():
-		_style = clampi(int(vcfg.get_value("view", "style", 0)), 0, STYLES.size() - 1)
 	# Musica: fra giocatori o clan, contro un campione, oppure battaglia normale.
 	if not war.is_empty() or match_mode.to_lower() == "pvp":
 		Sfx.music("battle2")
@@ -129,20 +119,22 @@ func _ready() -> void:
 		Net.ws_message.connect(_on_ws)
 		Net.ws_closed.connect(_on_ws_closed)
 	refresh()
-	board.set_map(snapshot["map"])
+	board.painter = engine
 	_fit_board()
+	board.set_map(snapshot["map"])
+	_backdrop.texture = preload("res://scripts/art.gd").tex("backdrop_" + board._biome)
 	resized.connect(_fit_board)
 	_log_line("[b]Statuti:[/b] " + ", ".join(engine.statute_names()))
 	if tutorial_step >= 0:
 		_tutorial_text = RichTextLabel.new()
 		_tutorial_text.bbcode_enabled = true
 		_tutorial_text.fit_content = true
-		_tutorial_text.custom_minimum_size = Vector2(560, 0)
-		_tutorial = UI.panel(_tutorial_text, 10)
+		_tutorial_text.custom_minimum_size = Vector2(500, 0)
+		_tutorial = UI.panel(_tutorial_text, 0)
 		_tutorial.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP)
-		_tutorial.offset_top = 56
-		_tutorial.offset_left = -290
-		_tutorial.offset_right = 290
+		_tutorial.offset_top = TOP_H + 4
+		_tutorial.offset_left = -250
+		_tutorial.offset_right = 270
 		_tutorial.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		add_child(_tutorial)
 		_tutorial_update()
@@ -161,14 +153,12 @@ func _build_ui() -> void:
 	bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	UI.full_rect(bg)
 	add_child(bg)
-	var backdrop := TextureRect.new()
-	backdrop.texture = preload("res://scripts/art.gd").tex("backdrop")
-	backdrop.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-	backdrop.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
-	backdrop.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	backdrop.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	UI.full_rect(backdrop)
-	add_child(backdrop)
+	_backdrop = TextureRect.new()
+	_backdrop.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+	_backdrop.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_backdrop.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	UI.full_rect(_backdrop)
+	add_child(_backdrop)
 	_vp = SubViewport.new()
 	_vp.transparent_bg = true
 	_vp.own_world_3d = true
@@ -180,36 +170,36 @@ func _build_ui() -> void:
 	_view = TextureRect.new()
 	_view.texture = _vp.get_texture()
 	_view.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-	_view.stretch_mode = TextureRect.STRETCH_SCALE
-	_view.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	_view.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var mat := ShaderMaterial.new()
-	mat.shader = VGA_SHADER
-	_view.material = mat
 	add_child(_view)
 	_hud = Control.new()
 	_hud.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	UI.full_rect(_hud)
-	_hud.draw.connect(func() -> void: board.draw_hud(_hud, float(STYLES[_style]["scale"]), _hud.get_theme_default_font()))
+	_hud.draw.connect(func() -> void: board.draw_hud(_hud, 1.0, _hud.get_theme_default_font()))
 	add_child(_hud)
 
-	var top := UI.panel(UI.label(""), 8)
+	var top := UI.panel(UI.label(""), 0)
+	top.theme_type_variation = "BarPanel"
 	_top = top.get_child(0).get_child(0)
+	_top.clip_text = true
+	_top.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_top.mouse_filter = Control.MOUSE_FILTER_PASS
 	top.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
+	top.offset_left = GAP
+	top.offset_right = -GAP
+	top.offset_top = GAP
 	add_child(top)
 
-	var left := UI.vbox(8)
-	_card = RichTextLabel.new()
-	_card.bbcode_enabled = true
-	_card.fit_content = true
-	_card.custom_minimum_size = Vector2(260, 0)
-	# Ritratto con nome, popolo, classe e livello accanto; statistiche sotto, a tutta larghezza.
-	var card_row := UI.hbox(8)
+	var left := UI.vbox(5)
+	# Ritratto con nome, popolo, classe e livello accanto; barre e statistiche sotto.
+	var card_row := UI.hbox(7)
 	_face = TextureRect.new()
-	_face.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	_face.custom_minimum_size = Vector2(64, 64)
-	_face.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
-	card_row.add_child(_face)
+	var slot := PanelContainer.new()
+	slot.theme_type_variation = "SlotPanel"
+	slot.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	slot.add_child(_face)
+	card_row.add_child(slot)
 	_card_head = RichTextLabel.new()
 	_card_head.bbcode_enabled = true
 	_card_head.fit_content = true
@@ -217,72 +207,108 @@ func _build_ui() -> void:
 	_card_head.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	card_row.add_child(_card_head)
 	left.add_child(card_row)
+	_bars = Control.new()
+	_bars.custom_minimum_size = Vector2(0, 32)
+	_bars.draw.connect(_draw_bars)
+	left.add_child(_bars)
+	_card = RichTextLabel.new()
+	_card.bbcode_enabled = true
+	_card.fit_content = true
+	_card.custom_minimum_size = Vector2(LEFT_W - 32, 0)
 	left.add_child(_card)
 	left.add_child(_view_row())
 	# Le abilità possono essere tante: scorrono. Quel che serve a chiudere il
 	# turno sta fuori dallo scorrimento, sempre raggiungibile.
 	_actions = UI.vbox(4)
 	var scroll := UI.scroll(_actions)
-	scroll.custom_minimum_size = Vector2(0, 96)
+	scroll.custom_minimum_size = Vector2(0, 72)
 	left.add_child(scroll)
 	_footer = UI.vbox(4)
 	left.add_child(_footer)
 	var lp := UI.panel(left)
 	lp.set_anchors_and_offsets_preset(Control.PRESET_LEFT_WIDE)
-	lp.offset_top = 48
-	lp.offset_right = 290
-	lp.offset_bottom = -8
-	lp.self_modulate = Color(1, 1, 1, 0.9)
+	lp.offset_left = GAP
+	lp.offset_top = TOP_H
+	lp.offset_right = GAP + LEFT_W
+	lp.offset_bottom = -GAP
 	add_child(lp)
 	lp.resized.connect(_frame_board)
 
 	_log = RichTextLabel.new()
 	_log.bbcode_enabled = true
 	_log.scroll_following = true
-	_log.custom_minimum_size = Vector2(250, 0)
+	UI.make_small(_log)
 	_log.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	var rp := UI.panel(_log)
 	rp.set_anchors_and_offsets_preset(Control.PRESET_RIGHT_WIDE)
-	rp.offset_top = 48
-	rp.offset_left = -270
-	rp.offset_bottom = -8
-	rp.self_modulate = Color(1, 1, 1, 0.9)
+	rp.offset_top = TOP_H
+	rp.offset_left = -RIGHT_W - GAP
+	rp.offset_right = -GAP
+	rp.offset_bottom = -GAP
 	add_child(rp)
 
 	_hint = RichTextLabel.new()
 	_hint.bbcode_enabled = true
 	_hint.fit_content = true
-	_hint.custom_minimum_size = Vector2(560, 0)
-	var hp := UI.panel(_hint, 8)
-	hp.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM)
-	hp.offset_left = -290
-	hp.offset_right = 290
-	hp.offset_top = -70
-	hp.offset_bottom = -8
+	var hp := UI.panel(_hint, 0)
+	hp.theme_type_variation = "BarPanel"
+	hp.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
+	hp.offset_left = GAP * 2 + LEFT_W
+	hp.offset_right = -GAP * 2 - RIGHT_W
+	hp.offset_top = -46
+	hp.offset_bottom = -GAP
+	hp.grow_vertical = Control.GROW_DIRECTION_BEGIN
 	hp.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(hp)
 	_panels = [top, lp, rp, hp]
 
 
+## Misure dei pannelli a 960x540.
+const GAP := 3
+const TOP_H := 32
+const LEFT_W := 196
+const RIGHT_W := 176
+
+
+func _draw_bars() -> void:
+	if _card_unit < 0 or _card_unit >= units.size():
+		return
+	var u: Dictionary = units[_card_unit]
+	var f: Font = _bars.get_theme_font("font", "Label")
+	var rows := [["HP", int(u["hp"]), int(u["max_hp"]), Color("d9483c"), Color("ff9a78"), Color("7a1c28")],
+		["MP", int(u["mp"]), int(u["max_mp"]), Color("3b7ce2"), Color("8cc8ff"), Color("1b3a8a")]]
+	for i in 2:
+		var y := i * 16
+		var row: Array = rows[i]
+		var full := Rect2(24, y + 1, _bars.size.x - 24, 13)
+		_bars.draw_string(f, Vector2(0, y + 13), row[0], HORIZONTAL_ALIGNMENT_LEFT, -1, UI.FONT_M, UI.ACCENT)
+		_bars.draw_rect(full, Color("0b0a1a"))
+		_bars.draw_rect(full.grow(-1), Color("7d4e1e"))
+		_bars.draw_rect(full.grow(-2), Color("0e1230"))
+		var inner := full.grow(-2)
+		inner.size.x = roundf(inner.size.x * clampf(float(row[1]) / maxf(1.0, row[2]), 0.0, 1.0))
+		_bars.draw_rect(inner, row[3])
+		_bars.draw_rect(Rect2(inner.position, Vector2(inner.size.x, 2)), row[4])
+		_bars.draw_rect(Rect2(inner.position + Vector2(0, inner.size.y - 3), Vector2(inner.size.x, 3)), row[5])
+		var txt := "%d/%d" % [row[1], row[2]]
+		var tw := f.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, UI.FONT_M).x
+		var at := Vector2(roundf(full.get_center().x - tw / 2.0), y + 13)
+		for o in [Vector2(1, 0), Vector2(-1, 0), Vector2(0, 1), Vector2(0, -1)]:
+			_bars.draw_string(f, at + o, txt, HORIZONTAL_ALIGNMENT_LEFT, -1, UI.FONT_M, Color("0b0a1a"))
+		_bars.draw_string(f, at, txt, HORIZONTAL_ALIGNMENT_LEFT, -1, UI.FONT_M, Color.WHITE)
+
+
 var _dragging := false
 
 
-## Risoluzione interna = finestra / fattore dello stile; l'immagine viene
-## ingrandita senza sfocatura e passata nel filtro dei colori.
+## La scena 3D ha la stessa risoluzione del gioco: un pixel per pixel.
 func _fit_board() -> void:
 	if _vp == null:
 		return
-	var st: Dictionary = STYLES[_style]
-	var k := int(st["scale"])
-	var vs := Vector2i(maxi(1, ceili(size.x / k)), maxi(1, ceili(size.y / k)))
-	_vp.size = vs
+	_vp.size = Vector2i(maxi(1, int(size.x)), maxi(1, int(size.y)))
 	_view.position = Vector2.ZERO
-	_view.size = Vector2(vs * k)
-	var mat := _view.material as ShaderMaterial
-	mat.set_shader_parameter("source_size", Vector2(vs))
-	mat.set_shader_parameter("levels", float(st["levels"]))
-	mat.set_shader_parameter("dither", float(st["dither"]))
-	mat.set_shader_parameter("enabled", float(st["levels"]) > 0.0)
+	_view.size = Vector2(_vp.size)
+	_frame_board()
 	_frame_board.call_deferred()
 
 
@@ -291,7 +317,6 @@ func _fit_board() -> void:
 func _frame_board() -> void:
 	if _vp == null or _panels.size() < 4:
 		return
-	var k := float(STYLES[_style]["scale"])
 	var top: Control = _panels[0]
 	var lp: Control = _panels[1]
 	var rp: Control = _panels[2]
@@ -300,27 +325,16 @@ func _frame_board() -> void:
 	r.end = Vector2(rp.position.x, hp.position.y)
 	if r.size.x < 120.0 or r.size.y < 120.0:
 		r = Rect2(Vector2.ZERO, size)
-	board.set_frame(Rect2(r.position / k, r.size / k), Vector2(_vp.size))
-
-
-func cycle_style() -> void:
-	_style = (_style + 1) % STYLES.size()
-	# Lo stile scelto vale anche per le battaglie successive.
-	var cfg := ConfigFile.new()
-	cfg.load(VIEW_CFG)
-	cfg.set_value("view", "style", _style)
-	cfg.save(VIEW_CFG)
-	_fit_board()
-	_style_button.text = str(STYLES[_style]["name"])
+	board.set_frame(r, Vector2(_vp.size))
 
 
 func _vp_mouse() -> Vector2:
-	return get_local_mouse_position() / float(STYLES[_style]["scale"])
+	return get_local_mouse_position()
 
 
 ## Posizione di un evento del mouse in coordinate della SubViewport.
 func _event_vp(event: InputEventMouse) -> Vector2:
-	return (get_global_transform().affine_inverse() * event.global_position) / float(STYLES[_style]["scale"])
+	return (get_global_transform().affine_inverse() * event.global_position)
 
 
 func _process(_delta: float) -> void:
@@ -405,6 +419,8 @@ func _tutorial_events(msg: Dictionary) -> void:
 
 
 func _show_card(i: int) -> void:
+	_card_unit = i
+	_bars.queue_redraw()
 	if i < 0 or i >= units.size():
 		_card.text = ""
 		_card_head.text = ""
@@ -417,13 +433,14 @@ func _show_card(i: int) -> void:
 	# MOV e salto effettivi: in verde se migliorati da status o oggetti, in rosso se ridotti.
 	var mv := _delta(int(st["mov"]), int(st.get("base_mov", st["mov"])))
 	var jp := _delta(int(st["jump"]), int(st.get("base_jump", st["jump"])))
-	_card_head.text = "[b][color=%s]%s[/color][/b]\n%s\n%s · Lv %d" % [
-		team_col, u["name"], u.get("people_name", ""), u["class_name"], int(u["level"])]
-	_card.text = ("HP %d/%d   MP %d/%d\n" +
-		"ATK %d  DEF %d\nMAG %d  RES %d\nVEL %d  MOV %s  SALTO %s\nSCHIVATA %d") % [
-		int(u["hp"]), int(u["max_hp"]),
-		int(u["mp"]), int(u["max_mp"]), int(st["atk"]), int(st["def"]), int(st["mag"]),
-		int(st["res"]), int(st["spd"]), mv, jp, int(st["evade"])]
+	_card_head.text = "[b][color=%s]%s[/color][/b]\n%s · Lv %d\n%s" % [
+		team_col, u["name"], u.get("people_name", ""), int(u["level"]), u["class_name"]]
+	var cells := [["ATK", int(st["atk"])], ["DEF", int(st["def"])], ["MAG", int(st["mag"])], ["RES", int(st["res"])],
+		["VEL", int(st["spd"])], ["SCH", int(st["evade"])], ["MOV", mv], ["SALTO", jp]]
+	_card.text = "[table=4]"
+	for c in cells:
+		_card.text += "[cell padding=0,0,8,0][color=#9395a2]%s[/color][/cell][cell padding=0,0,22,0]%s[/cell]" % c
+	_card.text += "[/table]"
 	var sts: Array[String] = []
 	for status in u.get("statuses", []):
 		sts.append("[color=%s]%s (%d)[/color]" % ["#f9a" if bool(status["negative"]) else "#9fc", status["name"], int(status["turns"])])
@@ -472,9 +489,6 @@ func _view_row() -> Control:
 		var btn := UI.button(b[0], b[1])
 		btn.tooltip_text = b[2]
 		view.add_child(btn)
-	_style_button = UI.button(str(STYLES[_style]["name"]), cycle_style)
-	_style_button.tooltip_text = "Stile grafico (F2)"
-	view.add_child(_style_button)
 	return view
 
 
@@ -502,11 +516,11 @@ func _rebuild_actions() -> void:
 		for ab in abilities:
 			var key := str(ab["key"])
 			var cost := int(ab["mp_cost"])
-			var txt := str(ab["name"]) + ("" if cost == 0 else "  (%d MP)" % cost)
-			if ab.get("status") != null:
-				txt += " · " + str(ab["status"])
+			var txt := str(ab["name"]) + ("" if cost == 0 else "  %d MP" % cost)
 			var b := UI.button(txt, func() -> void: _set_mode("ability", key))
 			_fit_text(b)
+			if ab.get("status") != null:
+				b.tooltip_text += "\nEffetto: " + str(ab["status"])
 			b.disabled = not bool(ab["usable"])
 			_actions.add_child(b)
 		# Consumabili della borsa: usarne uno è l'azione del turno.
@@ -533,9 +547,11 @@ func _rebuild_actions() -> void:
 			_set_mode("idle")
 			_rebuild_actions()))
 		return
-	_footer.add_child(UI.button("Fine turno", func() -> void:
+	var done := UI.button("Fine turno", func() -> void:
 		_set_mode("facing")
-		_rebuild_actions()))
+		_rebuild_actions())
+	done.theme_type_variation = "MainButton"
+	_footer.add_child(done)
 	var last := UI.hbox(4)
 	var ai := UI.button("Mossa IA", _ai_step)
 	ai.tooltip_text = "Fa scegliere e giocare all'IA la prossima mossa di questa unità"
@@ -583,7 +599,7 @@ func _set_mode(m: String, ability := "") -> void:
 		"move":
 			for p in engine.reachable(a):
 				reach[p] = true
-				board.highlight[p] = Color(0.35, 0.7, 1.0, 0.95)
+				board.highlight[p] = Color(0.22, 0.56, 1.0, 0.95)
 			_hint.text = "Scegli dove muovere (clic destro per annullare)"
 		"ability":
 			# Tutta la portata in rosso tenue; dove c'è un'unità, rosso pieno.
@@ -645,8 +661,6 @@ func _unhandled_input(event: InputEvent) -> void:
 				board.rotate_by(90.0)
 			KEY_R:
 				board.reset_view()
-			KEY_F2:
-				cycle_style()
 		return
 	if event is InputEventMouseButton and event.pressed and event.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN]:
 		board.zoom_by(1.0 if event.button_index == MOUSE_BUTTON_WHEEL_UP else -1.0)
@@ -658,7 +672,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	if event is InputEventMouseMotion and _dragging:
 		if event.shift_pressed:
-			board.pan_by(event.relative / float(STYLES[_style]["scale"]))
+			board.pan_by(event.relative)
 		else:
 			board.rotate_by(-event.relative.x * 0.4, false)
 			board.tilt_by(event.relative.y * 0.3)
@@ -884,6 +898,9 @@ func _autoplay_tick() -> void:
 			shots_taken["mouse"] = true
 			await _test_mouse()
 		return
+	if main.opts.has("test-view"):
+		await _test_view()
+		return
 	if main.opts.has("test-panel"):
 		await _test_panel()
 		return
@@ -908,22 +925,14 @@ func _autoplay_tick() -> void:
 			await main.shot("battaglia_movimento")
 			_set_mode("idle")
 		if main.opts.has("shots"):
-			# Dimostrazione della telecamera: rotazione, inclinazione, zoom, stili.
+			# Dimostrazione della telecamera: rotazione, inclinazione, zoom.
 			board.rotate_by(90.0, false)
 			board.tilt_by(18.0)
 			await get_tree().create_timer(0.2).timeout
 			await main.shot("battaglia_ruotata")
-			board.zoom_by(4.0)
+			board.zoom_by(1.0)
 			await get_tree().create_timer(0.6).timeout
 			await main.shot("battaglia_zoom")
-			var keep := _style
-			cycle_style()
-			cycle_style()
-			await get_tree().create_timer(0.2).timeout
-			await main.shot("battaglia_svga")
-			cycle_style()
-			cycle_style()
-			_style = keep
 			_fit_board()
 			board.reset_view()
 			await get_tree().create_timer(0.6).timeout
@@ -980,7 +989,7 @@ func _on_ws_closed() -> void:
 		_rebuild_actions()
 		_log_line("[color=#f66]Connessione persa[/color]")
 	_retries += 1
-	_show_overlay("[font_size=33][b]Connessione persa[/b][/font_size]\nLa partita ti aspetta: provo a rientrare...\n[color=#999]Tentativo %d[/color]" % _retries,
+	_show_overlay("[font_size=30][b]Connessione persa[/b][/font_size]\nLa partita ti aspetta: provo a rientrare...\n[color=#999]Tentativo %d[/color]" % _retries,
 		[["Torna al menu", func() -> void: main.show_menu()]])
 	await get_tree().create_timer(RETRY_SECS if _retries > 1 else 0.5).timeout
 	if is_inside_tree() and _offline and not ended:
@@ -1006,7 +1015,7 @@ func _leave_battle(title: String, text: String) -> void:
 	ended = true
 	_offline = false
 	_rebuild_actions()
-	_show_overlay("[font_size=33][b]%s[/b][/font_size]\n%s" % [title, text],
+	_show_overlay("[font_size=30][b]%s[/b][/font_size]\n%s" % [title, text],
 		[["Torna al menu", func() -> void: main.show_menu()]])
 	if main.autoplay():
 		await main.shot("partita_lasciata")
@@ -1049,7 +1058,7 @@ func _show_end_online(msg: Dictionary) -> void:
 	var result := str(msg["result"])
 	var title: String = str({"win": "Vittoria", "loss": "Sconfitta", "draw": "Pareggio"}.get(result, result))
 	var lines: Array[String] = []
-	lines.append("[font_size=33][b]%s[/b][/font_size]" % title)
+	lines.append("[font_size=30][b]%s[/b][/font_size]" % title)
 	if int(msg["elo_before"]) != int(msg["elo_after"]):
 		lines.append("ELO %d → %d" % [int(msg["elo_before"]), int(msg["elo_after"])])
 	if msg.get("season_after") != null:
@@ -1097,7 +1106,7 @@ func _show_end_local() -> void:
 		buttons.append(["Torna al menu", func() -> void: main.show_menu()])
 	else:
 		buttons.append(["Accesso", func() -> void: main.show_login()])
-	var text := "[font_size=33][b]%s[/b][/font_size]\nTurni: %d" % [title, int(snapshot["turn"])]
+	var text := "[font_size=30][b]%s[/b][/font_size]\nTurni: %d" % [title, int(snapshot["turn"])]
 	var mine: Array[String] = []
 	for pk in snapshot.get("picked", []):
 		if int(units[int(pk[0])]["team"]) == my_team:
@@ -1132,7 +1141,7 @@ func _show_overlay(bbcode: String, buttons: Array) -> void:
 	var t := RichTextLabel.new()
 	t.bbcode_enabled = true
 	t.fit_content = true
-	t.custom_minimum_size = Vector2(460, 0)
+	t.custom_minimum_size = Vector2(400, 0)
 	t.text = bbcode
 	box.add_child(t)
 	var row := UI.hbox()
@@ -1150,7 +1159,7 @@ func _test_mouse() -> void:
 	_set_mode("move")
 	var a := _active()
 	var dest := Vector2i(-1, -1)
-	var k := float(STYLES[_style]["scale"])
+	var k := 1.0
 	# Una casella raggiungibile e visibile (non coperta da colonne più alte).
 	for p in reach:
 		if p != Vector2i(int(units[a]["x"]), int(units[a]["y"])) \
@@ -1232,3 +1241,78 @@ func _test_panel() -> void:
 	await get_tree().process_frame
 	if int(snapshot["turn"]) == turn:
 		main.finish(1, "PANNELLO il turno %d non si è chiuso" % turn)
+
+
+func _board_image() -> Image:
+	for _i in 2:
+		await RenderingServer.frame_post_draw
+	return _vp.get_texture().get_image()
+
+
+## Quanti pixel cambiano fra due immagini in un rettangolo.
+func _changed(a: Image, b: Image, r: Rect2i) -> int:
+	r = r.intersection(Rect2i(Vector2i.ZERO, a.get_size()))
+	var n := 0
+	for y in range(r.position.y, r.end.y):
+		for x in range(r.position.x, r.end.x):
+			var p := a.get_pixel(x, y)
+			var q := b.get_pixel(x, y)
+			if absf(p.r - q.r) + absf(p.g - q.g) + absf(p.b - q.b) > 0.12:
+				n += 1
+	return n
+
+
+## Prova della leggibilità (`--test-view`), sui pixel disegnati davvero: si
+## confronta la scena con e senza un elemento, e quel che cambia è ciò che si
+## vede. Il termine di paragone è la stessa scena senza decorazioni.
+func _test_view() -> void:
+	await get_tree().create_timer(0.4).timeout
+	_set_mode("move")
+	board.active = -1
+	await get_tree().create_timer(0.8).timeout  # Il tempo di sfumare la vegetazione.
+	board.set_process(false)
+	await main.shot("vista_%s" % str(main.opts.get("seed", "")))
+	var shown := []  # [con decorazioni, senza]: [caselle visibili, pixel delle unità]
+	for decor in [true, false]:
+		board._decor.visible = decor
+		var full := await _board_image()
+		board._overlay.visible = false
+		var plain := await _board_image()
+		board._overlay.visible = true
+		for i in board._nodes:
+			(board._nodes[i]["sprite"] as Node3D).visible = false
+			(board._nodes[i]["ghost"] as Node3D).visible = false
+		var empty := await _board_image()
+		for i in board._nodes:
+			(board._nodes[i]["sprite"] as Node3D).visible = true
+			(board._nodes[i]["ghost"] as Node3D).visible = false
+		var cells := {}
+		for p in reach:
+			if str(board.tiles[p.y * board.w + p.x]["terrain"]) in ["Water", "Lava"]:
+				continue  # Animate: cambiano da sole.
+			var c := Vector2i(board.screen_of(board.tile_top(p)))
+			cells[p] = _changed(full, plain, Rect2i(c - Vector2i(9, 4), Vector2i(19, 9)))
+		var bodies := {}
+		for i in board._nodes:
+			var head := board.screen_of((board._nodes[i]["pos"] as Vector3) + Vector3(0, 1.6, 0))
+			var feet := board.screen_of(board._nodes[i]["pos"] as Vector3)
+			var half := (feet.y - head.y) * 0.6
+			bodies[i] = _changed(full, empty, Rect2i(int(feet.x - half), int(head.y), int(half * 2), int(feet.y - head.y)))
+		shown.append([cells, bodies])
+	var seen := 0
+	var total := 0
+	for p in shown[1][0]:
+		if shown[1][0][p] >= 60:  # Le caselle dietro una parete non contano.
+			total += 1
+			seen += int(shown[0][0][p] >= shown[1][0][p] * 0.6)
+	var worst := 1.0
+	var mean := 0.0
+	for i in shown[1][1]:
+		if shown[1][1][i] < 40:
+			continue  # Dietro una parete del terreno: la vegetazione non c'entra.
+		var k: float = minf(1.0, shown[0][1][i] / maxf(1.0, shown[1][1][i]))
+		worst = minf(worst, k)
+		mean += k / shown[1][1].size()
+	var ok := seen >= total * 0.95 and worst >= 0.75
+	main.finish(0 if ok else 1, "VISTA %s caselle visibili %d/%d, unità in media %d%%, la più coperta %d%%" % [
+		engine.biome_name(), seen, total, int(mean * 100), int(worst * 100)])

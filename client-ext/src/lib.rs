@@ -10,6 +10,9 @@
 // Il derive di gdext genera inizializzazioni `base: base`.
 #![allow(clippy::redundant_field_names)]
 
+mod paint;
+
+use godot::classes::{Image, image::Format};
 use godot::prelude::*;
 use serde_json::{Value, json};
 use tactica_core::ability::AbilityId;
@@ -446,6 +449,62 @@ impl TacticaEngine {
         self.battle
             .as_ref()
             .map_or(GString::new(), |b| gs(b.map.biome.name()))
+    }
+
+    /// Terreno della mappa dipinto in pixel art dalla rotazione `q` (0-3):
+    /// immagini e triangoli pronti per la scena. Vedi `paint.rs`.
+    #[func]
+    fn paint_terrain(&self, q: i64, level: f64) -> VarDictionary {
+        let mut d = VarDictionary::new();
+        let Some(b) = &self.battle else { return d };
+        let map = &b.map;
+        let cells: Vec<paint::Cell> = (0..map.height)
+            .flat_map(|y| (0..map.width).map(move |x| Pos::new(x, y)))
+            .filter_map(|p| map.tile(p))
+            .map(|t| paint::Cell {
+                height: t.height,
+                terrain: t.terrain,
+            })
+            .collect();
+        let salt = cells.iter().fold(17u32, |a, c| {
+            a.wrapping_mul(31)
+                .wrapping_add(c.height as u32 * 7 + c.terrain as u32)
+        });
+        let p = paint::paint(
+            map.width,
+            map.height,
+            &cells,
+            map.biome,
+            q as i32,
+            salt % 100_000,
+            level as f32,
+        );
+        let image = |(w, h): (i32, i32), px: &[u8]| {
+            Image::create_from_data(w, h, false, Format::RGBA8, &PackedByteArray::from(px))
+        };
+        let v3 = |v: &[[f32; 3]]| {
+            v.iter()
+                .map(|a| Vector3::new(a[0], a[1], a[2]))
+                .collect::<PackedVector3Array>()
+        };
+        let v2 = |v: &[[f32; 2]]| {
+            v.iter()
+                .map(|a| Vector2::new(a[0], a[1]))
+                .collect::<PackedVector2Array>()
+        };
+        if let Some(i) = image(p.size, &p.pixels) {
+            d.set("image", &i);
+        }
+        if let Some(i) = image(p.anim_size, &p.anim_pixels) {
+            d.set("anim_image", &i);
+        }
+        d.set("verts", &v3(&p.verts));
+        d.set("uvs", &v2(&p.uvs));
+        d.set("anim_verts", &v3(&p.anim_verts));
+        d.set("anim_uvs", &v2(&p.anim_uvs));
+        d.set("frames", paint::FRAMES);
+        d.set("biome", format!("{:?}", map.biome).to_lowercase().as_str());
+        d
     }
 
     /// Efficacia percentuale delle cure (cala nelle battaglie lunghe).

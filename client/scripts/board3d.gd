@@ -1,15 +1,19 @@
 extends Node3D
-## Mappa 3D ruotabile: colonne di caselle con texture pixel-art (atlante
-## terrain3d.png), personaggi come sprite verticali che cambiano vista in base
-## all'angolo della telecamera, telecamera ortogonale orbitale con zoom limitato.
-## Pensata per essere renderizzata a bassa risoluzione (SubViewport) e
-## ingrandita con filtro VGA.
+## Mappa 3D ruotabile in vera pixel art: il terreno è dipinto dal motore Rust
+## (client-ext/src/paint.rs) nella prospettiva isometrica 2:1, un disegno per
+## ognuna delle quattro viste. A ingrandimento 1 una casella è un rombo di 32x16
+## pixel, un livello è alto 10 pixel e gli sprite sono in scala 1:1; la
+## telecamera si aggancia ai pixel dello schermo e lo zoom va per numeri interi.
 
 const UI := preload("res://scripts/ui.gd")
 const Sprites := preload("res://scripts/sprites.gd")
 const Art := preload("res://scripts/art.gd")
 const Items := preload("res://scripts/items.gd")
-var TEX: Texture2D = Art.tex("terrain3d")
+## Il motore che dipinge il terreno (`TacticaEngine.paint_terrain`).
+var painter: TacticaEngine
+var DECOR_TEX: Texture2D = Art.tex("decor")
+var _decor_rects: Dictionary = {}
+var _biome := "meadow"
 var OVERLAY_TEX: Texture2D = Art.tex("terrain")
 const ANIM_SHADER := preload("res://shaders/animated_tile.gdshader")
 var VFX_TEX: Texture2D = Art.tex("vfx")
@@ -21,13 +25,14 @@ const VFX_ROWS := ["slash", "arrow", "impact", "fire", "ice", "thunder", "holy",
 const VFX_LEN := {"slash": 4, "arrow": 1, "impact": 4, "fire": 6, "ice": 5, "thunder": 4, "holy": 5, "heal": 6,
 	"buff": 5, "debuff": 5, "poison": 6, "drain": 5}
 
-## Lato di una cella dell'atlante dei terreni (16 per il generato, 32 per PixelLab).
-var C := 16.0
-const LEVEL := 0.5
-const PX := 0.05  # dimensione di un pixel degli sprite in unità di mondo
-const TERRAIN_ROW := {"Grass": 0, "Stone": 1, "Sand": 2, "Water": 3, "Lava": 4, "Thicket": 5}
+## Pixel dello schermo per unità di mondo a ingrandimento 1: la diagonale di una
+## casella è larga 32 pixel.
+const UNIT := 32.0 / sqrt(2.0)
+const ISO := 30.0  # inclinazione che dà linee 2:1
+const LEVEL := 10.0 / (UNIT * 0.8660254)
+const PX := 1.0 / UNIT  # dimensione di un pixel degli sprite in unità di mondo
+const SUNK := 0.3 * LEVEL  # acqua e lava stanno sotto il bordo delle sponde
 const DIR_VEC := {"N": Vector3(0, 0, -1), "E": Vector3(1, 0, 0), "S": Vector3(0, 0, 1), "W": Vector3(-1, 0, 0)}
-const FACE_SHADE := {Vector2i(1, 0): 0.8, Vector2i(0, 1): 0.66, Vector2i(-1, 0): 0.9, Vector2i(0, -1): 0.74}
 
 const STATUS_COLORS := {
 	"poison": Color(0.45, 0.85, 0.3), "sleep": Color(0.55, 0.65, 1.0), "silence": Color(0.95, 0.95, 0.95),
@@ -36,7 +41,7 @@ const STATUS_COLORS := {
 }
 const PITCH_MIN := 20.0
 const PITCH_MAX := 70.0
-const ZOOM_MIN := 5.0
+const MAG_MAX := 4
 
 var w := 0
 var h := 0
@@ -54,12 +59,11 @@ var _fx: Array = []
 
 var yaw := 45.0
 var yaw_target := 45.0
-var pitch := 34.0
-var zoom := 12.0
-var zoom_target := 12.0
+var pitch := ISO
+## Ingrandimento intero (1 = un pixel del disegno per pixel dello schermo).
+var mag := 1
+var zoom := 24.0  # altezza inquadrata, in unità di mondo
 var pan := Vector3.ZERO
-var zoom_fit := 12.0
-var zoom_max := 18.0
 ## Parte della SubViewport non coperta dai pannelli e dimensione della SubViewport.
 var frame := Rect2()
 var vp_size := Vector2.ZERO
@@ -71,10 +75,20 @@ var _overlay: MeshInstance3D
 var _overlay_mesh := ImmediateMesh.new()
 var _overlay_mat := StandardMaterial3D.new()
 var _decor := Node3D.new()
+## Decorazioni: {sprite, tile, base (piede), size (nel mondo), alpha, goal}.
+var _plants: Array = []
+## Opacità di una decorazione che copre qualcosa che serve vedere.
+const GHOST := 0.22
+var _plants_key := 0
 var _arrow: Sprite3D
 var _nodes := {}  # indice unità -> {sprite, shadow, pos}
-var _shadow_mesh: QuadMesh
-var _shadow_mat := StandardMaterial3D.new()
+var _ground_mat := StandardMaterial3D.new()
+var _liquid_mat := ShaderMaterial.new()
+## Terreno dipinto per ogni vista (0-3): {mesh, tex, amesh, atex}.
+var _paints := {}
+var _view_q := -1
+## Vista per cui sono stati posati i pixel di decorazioni e oggetti.
+var _placed := []
 
 var units: Array = []:
 	set(value):
@@ -89,14 +103,10 @@ var _loot_nodes: Array = []
 
 
 func _ready() -> void:
-	C = TEX.get_width() / 5.0
 	_measure_vfx()
-	# Mipmap generate qui (i file .import non sono nel repository).
-	var img := TEX.get_image()
-	if img != null and not img.has_mipmaps():
-		img.decompress()
-		img.generate_mipmaps()
-		TEX = ImageTexture.create_from_image(img)
+	var f := FileAccess.open("res://assets/decor.json", FileAccess.READ)
+	if f != null:
+		_decor_rects = JSON.parse_string(f.get_as_text())
 	cam = Camera3D.new()
 	cam.projection = Camera3D.PROJECTION_ORTHOGONAL
 	cam.size = zoom
@@ -108,23 +118,17 @@ func _ready() -> void:
 	cam.environment = env
 	add_child(cam)
 
-	var mat := StandardMaterial3D.new()
-	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	mat.vertex_color_use_as_albedo = true
-	mat.albedo_texture = TEX
-	# Mipmap: da lontano le texture 32 px non diventano rumore.
-	mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST_WITH_MIPMAPS
-	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	# Il terreno dipinto: alfa a soglia per i bordi frastagliati nel vuoto.
+	_ground_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_ground_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
+	_ground_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
+	_ground_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	_terrain = MeshInstance3D.new()
-	_terrain.material_override = mat
+	_terrain.material_override = _ground_mat
 	add_child(_terrain)
-
-	var amat := ShaderMaterial.new()
-	amat.shader = ANIM_SHADER
-	amat.set_shader_parameter("atlas", TEX)
-	amat.set_shader_parameter("cell_u", C / TEX.get_width())
+	_liquid_mat.shader = ANIM_SHADER
 	_animated = MeshInstance3D.new()
-	_animated.material_override = amat
+	_animated.material_override = _liquid_mat
 	add_child(_animated)
 
 	_overlay_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
@@ -132,18 +136,13 @@ func _ready() -> void:
 	_overlay_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	_overlay_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	_overlay_mat.render_priority = 1
+	_overlay_mat.albedo_texture = _marks_texture()
+	_overlay_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
 	_overlay = MeshInstance3D.new()
 	_overlay.mesh = _overlay_mesh
 	_overlay.material_override = _overlay_mat
 	add_child(_overlay)
 	add_child(_decor)
-
-	_shadow_mesh = QuadMesh.new()
-	_shadow_mesh.size = Vector2(0.7, 0.42)
-	_shadow_mesh.orientation = PlaneMesh.FACE_Y
-	_shadow_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	_shadow_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	_shadow_mat.albedo_color = Color(0.03, 0.02, 0.08, 0.45)
 
 	_arrow = _sprite(OVERLAY_TEX, Rect2(64, 192, 32, 32))
 	_arrow.visible = false
@@ -173,11 +172,64 @@ func _sprite(tex: Texture2D, region: Rect2) -> Sprite3D:
 	s.region_enabled = true
 	s.region_rect = region
 	s.pixel_size = PX
+	s.scale.y = _stretch()
 	s.billboard = BaseMaterial3D.BILLBOARD_FIXED_Y
 	s.shaded = false
 	s.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
 	s.alpha_cut = SpriteBase3D.ALPHA_CUT_DISCARD
 	return s
+
+
+## Gli sprite stanno in piedi: la vista dall'alto li accorcerebbe, quindi si
+## allungano di altrettanto e sullo schermo ogni pixel resta quadrato.
+func _stretch() -> float:
+	return 1.0 / cos(deg_to_rad(pitch))
+
+
+## Sposta un punto del mondo sul pixel intero più vicino dello schermo.
+func _snap(world: Vector3) -> Vector3:
+	var p := cam.unproject_position(world)
+	var d := (p.round() - p) * zoom / maxf(1.0, vp_size.y)
+	var b := cam.global_transform.basis
+	return world + b.x * d.x - b.y * d.y
+
+
+## Piede di uno sprite alto `px` pixel -> posizione del suo centro.
+func _stand(foot: Vector3, px: float) -> Vector3:
+	return _snap(foot) + Vector3(0, px * PX * 0.5 * _stretch(), 0)
+
+
+## Segni sulle caselle, disegnati nel rombo di 32x16: evidenziazione, area
+## d'effetto, cursore, ombra e anello della squadra.
+func _marks_texture() -> ImageTexture:
+	var img := Image.create_empty(32 * 5, 16, false, Image.FORMAT_RGBA8)
+	for y in 16:
+		for x in 32:
+			var a := (x + 0.5 - 16.0) / 16.0
+			var b := (y + 0.5) / 8.0
+			var u := (a + b) / 2.0
+			var v := (b - a) / 2.0
+			var e := minf(minf(u, 1.0 - u), minf(v, 1.0 - v))  # distanza dal bordo
+			if e < 0.0:
+				continue
+			var line := e < 0.075
+			var inner := e >= 0.075 and e < 0.15
+			# 0: riempimento con riflesso diagonale e doppio bordo.
+			var sheen := 0.66 if (x + y) % 8 < 2 else 0.52
+			img.set_pixel(x, y, Color(1, 1, 1, 0.95) if line else Color(0.8, 0.8, 0.8, 0.4 if inner else sheen))
+			# 1: area d'effetto, a scacchi di pixel.
+			img.set_pixel(32 + x, y, Color(1, 1, 1, 0.95) if line else Color(1, 1, 1, 0.62 if (x / 2 + y) % 2 == 0 else 0.3))
+			# 2: cursore, quattro angoli.
+			var near_corner := (absf(a) < 0.26) or (absf(b - 1.0) < 0.26)
+			if e < 0.13 and near_corner:
+				img.set_pixel(64 + x, y, Color(1, 1, 1, 1) if line else Color(0.25, 0.15, 0.1, 0.8))
+			# 3: ombra. 4: anello della squadra.
+			var d := Vector2(a, b - 1.0).length()
+			if d < 0.6:
+				img.set_pixel(96 + x, y, Color(0.03, 0.02, 0.1, 0.5 if d < 0.46 else 0.28))
+			if d >= 0.6 and d < 0.74:
+				img.set_pixel(128 + x, y, Color(1, 1, 1, 1))
+	return ImageTexture.create_from_image(img)
 
 
 # ------------------------------------------------------------------ mappa
@@ -186,34 +238,74 @@ func set_map(map: Dictionary) -> void:
 	w = int(map["width"])
 	h = int(map["height"])
 	tiles = map["tiles"]
-	_build_terrain()
-	_fit_zoom(true)
+	_paints.clear()
+	_view_q = -1
+	_placed = []
+	mag = 1
+	zoom = _zoom_for(mag)
+	_show_view()
+	_grow_plants()
 	_place_camera()
 	_sync_units()
 
 
-## Inquadratura iniziale: tutta la mappa nello spazio libero fra i pannelli;
-## lo zoom indietro non va oltre.
-func _fit_zoom(force: bool) -> void:
-	var was_fit := is_equal_approx(zoom_target, zoom_fit)
-	var fit := (w + h) * 0.62
-	if frame.size.x > 0.0 and vp_size.y > 0.0:
-		# Larghezza del rombo della mappa in vista isometrica, con un po' di margine.
-		var by_w := (w + h) / sqrt(2.0) * 1.05 * vp_size.y / frame.size.x
-		var by_h := (w + h) * 0.5 * vp_size.y / frame.size.y
-		fit = maxf(by_w, by_h)
-	zoom_fit = fit
-	zoom_max = fit * 1.3
-	if force or was_fit:
-		zoom = fit
-		zoom_target = fit
+func _zoom_for(m: int) -> float:
+	return maxf(1.0, vp_size.y) / (UNIT * m)
+
+
+## Terreno per la vista più vicina alla rotazione attuale; le altre tre si
+## dipingono con calma nei fotogrammi seguenti.
+func _show_view() -> void:
+	var q := posmod(roundi((yaw - 45.0) / 90.0), 4)
+	if q == _view_q:
+		if Engine.get_process_frames() % 12 == 0:
+			for k in 4:
+				if not _paints.has(k):
+					_paint(k)
+					break
+		return
+	_view_q = q
+	if not _paints.has(q):
+		_paint(q)
+	var v: Dictionary = _paints.get(q, {})
+	if v.is_empty():
+		return
+	_terrain.mesh = v["mesh"]
+	_ground_mat.albedo_texture = v["tex"]
+	_animated.mesh = v["amesh"]
+	_liquid_mat.set_shader_parameter("atlas", v["atex"])
+
+
+func _paint(q: int) -> void:
+	if painter == null:
+		return
+	var d: Dictionary = painter.paint_terrain(q, LEVEL)
+	if not d.has("image"):
+		return
+	_biome = str(d["biome"])
+	_liquid_mat.set_shader_parameter("frames", float(d["frames"]))
+	_paints[q] = {"mesh": _mesh_of(d["verts"], d["uvs"]), "tex": ImageTexture.create_from_image(d["image"]),
+		"amesh": _mesh_of(d["anim_verts"], d["anim_uvs"]), "atex": ImageTexture.create_from_image(d["anim_image"])}
+
+
+func _mesh_of(verts: PackedVector3Array, uvs: PackedVector2Array) -> ArrayMesh:
+	if verts.is_empty():
+		return null
+	var arr := []
+	arr.resize(Mesh.ARRAY_MAX)
+	arr[Mesh.ARRAY_VERTEX] = verts
+	arr[Mesh.ARRAY_TEX_UV] = uvs
+	var m := ArrayMesh.new()
+	m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+	return m
 
 
 func set_frame(r: Rect2, vps: Vector2) -> void:
 	frame = r
 	vp_size = vps
+	zoom = _zoom_for(mag)
+	_placed = []
 	if w > 0:
-		_fit_zoom(false)
 		_place_camera()
 
 
@@ -226,96 +318,141 @@ func height_at(x: int, y: int) -> int:
 
 
 func top_y(x: int, y: int) -> float:
-	return (height_at(x, y) + 1) * LEVEL
+	var liquid := str(tiles[y * w + x]["terrain"]) in ["Water", "Lava"]
+	return (height_at(x, y) + 1) * LEVEL - (SUNK if liquid else 0.0)
 
 
 func tile_top(p: Vector2i) -> Vector3:
 	return Vector3(p.x + 0.5, top_y(p.x, p.y), p.y + 0.5)
 
 
-func _quad(st: SurfaceTool, v: Array, uv0: Vector2, uv1: Vector2, col: Color) -> void:
-	var uvs := [uv0, Vector2(uv1.x, uv0.y), uv1, Vector2(uv0.x, uv1.y)]
-	for i in [0, 1, 2, 0, 2, 3]:
-		st.set_color(col)
-		st.set_uv(uvs[i])
-		st.add_vertex(v[i])
+## Un numero da 0 a 99 che dipende solo dalla casella, senza file regolari.
+func _tile_hash(x: int, y: int, salt: int) -> int:
+	return hash(Vector3i(x, y, salt)) % 100
 
 
-func _build_terrain() -> void:
-	var tw := float(TEX.get_width())
-	var th := float(TEX.get_height())
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var sa := SurfaceTool.new()
-	sa.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var animated_count := 0
+func _grow_plants() -> void:
 	for c in _decor.get_children():
 		c.queue_free()
+	_plants.clear()
+	_plants_key = 0
 	for y in h:
 		for x in w:
-			var t: Dictionary = tiles[y * w + x]
-			var terrain := str(t["terrain"])
-			var row: int = TERRAIN_ROW.get(terrain, 0)
-			var top := top_y(x, y)
-			var animated := terrain == "Water" or terrain == "Lava"
-			var variant := 0 if animated else (x * 7 + y * 13) % 3
-			var uv0 := Vector2(variant * C, row * C) / Vector2(tw, th)
-			var uv1 := uv0 + Vector2(C, C) / Vector2(tw, th)
-			var corners := [Vector3(x, top, y), Vector3(x + 1, top, y), Vector3(x + 1, top, y + 1), Vector3(x, top, y + 1)]
-			if animated:
-				# L'alfa del colore sfasa l'animazione fra caselle vicine.
-				_quad(sa, corners, uv0, uv1, Color(1, 1, 1, float((x + y) % 3) / 3.0))
-				animated_count += 1
-			else:
-				_quad(st, corners, uv0, uv1, Color.WHITE)
-			for d in FACE_SHADE:
-				var n: Vector2i = Vector2i(x, y) + d
-				var ntop := top_y(n.x, n.y) if in_bounds(n) else 0.0
-				if ntop >= top:
-					continue
-				var shade: float = FACE_SHADE[d]
-				var yb := top
-				while yb > ntop + 0.001:
-					var ya := maxf(yb - LEVEL, ntop)
-					# Il segmento più alto usa la variante col bordo della sommità che ricade.
-					var col := 4 if yb == top else 3
-					var su0 := Vector2(col * C, row * C) / Vector2(tw, th)
-					var su1 := su0 + Vector2(C, C / 2.0 * (yb - ya) / LEVEL) / Vector2(tw, th)
-					_quad(st, _side(x, y, d, ya, yb), su0, su1, Color(shade, shade, shade))
-					yb = ya
-			_decorate(x, y, terrain, top)
-	_terrain.mesh = st.commit()
-	_animated.mesh = sa.commit() if animated_count > 0 else null
+			_decorate(x, y, str(tiles[y * w + x]["terrain"]))
 
 
-func _side(x: int, y: int, d: Vector2i, ya: float, yb: float) -> Array:
-	match d:
-		Vector2i(1, 0):
-			return [Vector3(x + 1, yb, y), Vector3(x + 1, yb, y + 1), Vector3(x + 1, ya, y + 1), Vector3(x + 1, ya, y)]
-		Vector2i(-1, 0):
-			return [Vector3(x, yb, y + 1), Vector3(x, yb, y), Vector3(x, ya, y), Vector3(x, ya, y + 1)]
-		Vector2i(0, 1):
-			return [Vector3(x + 1, yb, y + 1), Vector3(x, yb, y + 1), Vector3(x, ya, y + 1), Vector3(x + 1, ya, y + 1)]
-		_:
-			return [Vector3(x, yb, y), Vector3(x + 1, yb, y), Vector3(x + 1, ya, y), Vector3(x, ya, y)]
+func _decorate(x: int, y: int, terrain: String) -> void:
+	var side := 0.27 if _tile_hash(x, y, 1) < 50 else 0.73
+	var deep := 0.25 + _tile_hash(x, y, 5) * 0.005
+	var roll := _tile_hash(x, y, 2)
+	match terrain:
+		"Thicket":
+			# Il sottobosco c'è sempre, basso: dice «boscaglia» senza coprire.
+			# Gli alberi sono uno ogni tre caselle circa.
+			_plant(x, y, "bush", Vector2(side, 0.72))
+			if roll < 36:
+				_plant(x, y, "tree", Vector2(1.0 - side, 0.3))
+			elif roll < 60:
+				_plant(x, y, "bush", Vector2(1.0 - side, 0.28), 3)
+		"Stone":
+			if roll < 15:
+				_plant(x, y, "rock", Vector2(side, deep))
+		"Grass":
+			if roll < 20:
+				_plant(x, y, "plant", Vector2(side, deep))
+			elif roll < 23:
+				_plant(x, y, "rock", Vector2(side, deep))
+		"Sand":
+			if roll < 5:
+				_plant(x, y, "plant", Vector2(side, deep))
+			elif roll < 8:
+				_plant(x, y, "rock", Vector2(side, deep))
 
 
-func _decorate(x: int, y: int, terrain: String, top: float) -> void:
-	var hsh := (x * 92821 + y * 68917) % 97
-	var cells := []
-	if terrain == "Thicket":
-		cells = [[hsh % 2, Vector2(0.28, 0.3)], [(hsh + 1) % 2, Vector2(0.7, 0.68)]]
-	elif terrain == "Stone" and hsh % 4 == 0:
-		cells = [[2, Vector2(0.65, 0.4)]]
-	elif terrain == "Grass" and hsh % 3 == 0:
-		cells = [[3, Vector2(0.3 + (hsh % 5) * 0.1, 0.35 + (hsh % 7) * 0.05)]]
-	for c in cells:
-		var s := _sprite(TEX, Rect2(int(c[0]) * C, 6 * C, C, C))
-		# Le decorazioni restano della stessa altezza nel mondo qualunque sia la cella.
-		s.pixel_size = PX * 16.0 / C * (1.4 if C > 16.0 else 1.0)
-		var off: Vector2 = c[1]
-		s.position = Vector3(x + off.x, top + C * s.pixel_size / 2.0 - s.pixel_size, y + off.y)
-		_decor.add_child(s)
+func _plant(x: int, y: int, kind: String, at: Vector2, salt := 0) -> void:
+	var list: Array = _decor_rects.get(_biome + "/" + kind, [])
+	if list.is_empty():
+		return
+	var c: Array = list[_tile_hash(x, y, 7 + salt) % list.size()]
+	var s := _sprite(DECOR_TEX, Rect2(c[0], c[1], c[2], c[3]))
+	s.flip_h = false  # la luce viene sempre da sinistra
+	_decor.add_child(s)
+	_plants.append({"sprite": s, "tile": Vector2i(x, y), "foot": Vector3(x + at.x, top_y(x, y), y + at.y),
+		"size": Vector2(c[2], c[3]), "alpha": 1.0, "goal": 1.0})
+
+
+## Riappoggia decorazioni e sprite ai pixel quando cambia l'inquadratura.
+func _settle() -> void:
+	var now := [yaw, pitch, zoom, pan, vp_size]
+	if now == _placed:
+		return
+	_placed = now
+	for d in _plants:
+		var s: Sprite3D = d["sprite"]
+		s.scale.y = _stretch()
+		s.position = _stand(d["foot"], (d["size"] as Vector2).y)
+
+
+## Le decorazioni che coprono un'unità, un oggetto a terra, una casella
+## evidenziata o quella sotto il cursore diventano quasi trasparenti.
+func _fade_plants(delta: float) -> void:
+	# Si ricalcola solo quando cambia qualcosa che conta.
+	var spots := []
+	for i in _nodes:
+		if (_nodes[i]["sprite"] as Node3D).visible:
+			spots.append((_nodes[i]["pos"] as Vector3).snapped(Vector3.ONE * 0.1))
+	var key := hash([spots, highlight.keys(), area.keys(), hover, loot.size(), snappedf(yaw, 1.0), snappedf(pitch, 1.0)])
+	if key != _plants_key:
+		_plants_key = key
+		_choose_ghosts(spots)
+	for d in _plants:
+		if is_equal_approx(d["alpha"], d["goal"]):
+			continue
+		d["alpha"] = move_toward(d["alpha"], d["goal"], delta * 4.0)
+		var s: Sprite3D = d["sprite"]
+		var solid: bool = d["alpha"] > 0.99
+		s.alpha_cut = SpriteBase3D.ALPHA_CUT_DISCARD if solid else SpriteBase3D.ALPHA_CUT_DISABLED
+		s.modulate.a = d["alpha"]
+
+
+## Il confronto è sullo schermo: `v` porta un punto nel piano della telecamera
+## (x a destra, y in alto, z verso chi guarda).
+func _choose_ghosts(spots: Array) -> void:
+	var v := cam.global_transform.affine_inverse()
+	var bodies := []
+	for p in spots:
+		var f: Vector3 = v * (p as Vector3)
+		bodies.append([Rect2(f.x - 9 * PX, f.y, 18 * PX, 27 * PX), f.z])
+	var marks := {}
+	for group in [highlight, area]:
+		for p in group:
+			marks[p] = true
+	if in_bounds(hover):
+		marks[hover] = true
+	for d in loot:
+		marks[Vector2i(int(d["pos"]["x"]), int(d["pos"]["y"]))] = true
+	for d in _plants:
+		var f: Vector3 = v * (d["foot"] as Vector3)
+		var sz: Vector2 = d["size"] * PX
+		var r := Rect2(f.x - sz.x * 0.45, f.y, sz.x * 0.9, sz.y)
+		var hides := false
+		for b in bodies:
+			if f.z > float(b[1]) - 0.25 and r.intersects(b[0]):
+				hides = true
+				break
+		if not hides and not marks.is_empty():
+			# Un albero copre al massimo le tre caselle dietro.
+			var t: Vector2i = d["tile"]
+			for dy in range(-3, 4):
+				for dx in range(-3, 4):
+					var q := t + Vector2i(dx, dy)
+					if not marks.has(q):
+						continue
+					var c: Vector3 = v * tile_top(q)
+					# Il rombo della casella, un po' ristretto.
+					if q == t or (f.z > c.z and r.intersects(Rect2(c.x - 12 * PX, c.y - 5 * PX, 24 * PX, 10 * PX))):
+						hides = true
+		d["goal"] = GHOST if hides else 1.0
 
 
 # ------------------------------------------------------------------ telecamera
@@ -343,6 +480,13 @@ func _place_camera() -> void:
 		var unit := zoom / vp_size.y
 		cam.h_offset = -off.x * unit
 		cam.v_offset = off.y * unit
+	# L'origine del mondo cade su un pixel intero: con le proporzioni 2:1 ci
+	# cadono anche tutti gli angoli delle caselle.
+	if vp_size.y > 0.0:
+		var o := cam.unproject_position(Vector3.ZERO)
+		var f := (o - o.round()) * zoom / vp_size.y
+		cam.h_offset += f.x
+		cam.v_offset -= f.y
 
 
 ## Rotazione: a scatti di 90° fra le quattro viste isometriche (tasti e
@@ -364,7 +508,7 @@ func tilt_by(deg: float) -> void:
 
 
 func zoom_by(steps: float) -> void:
-	zoom_target = clampf(zoom_target * pow(0.85, steps), ZOOM_MIN, zoom_max)
+	mag = clampi(mag + signi(int(steps)), 1, MAG_MAX)
 
 
 func pan_by(screen_delta: Vector2) -> void:
@@ -372,7 +516,7 @@ func pan_by(screen_delta: Vector2) -> void:
 	var fwd := -cam.global_transform.basis.z
 	right.y = 0
 	fwd.y = 0
-	var k := zoom / 240.0
+	var k := zoom / maxf(1.0, vp_size.y)
 	pan += (-right.normalized() * screen_delta.x + fwd.normalized() * screen_delta.y) * k
 	pan.x = clampf(pan.x, -w * 0.6, w * 0.6)
 	pan.z = clampf(pan.z, -h * 0.6, h * 0.6)
@@ -380,8 +524,8 @@ func pan_by(screen_delta: Vector2) -> void:
 
 func reset_view() -> void:
 	yaw_target = 45.0
-	pitch = 34.0
-	zoom_target = zoom_fit
+	pitch = ISO
+	mag = 1
 	pan = Vector3.ZERO
 
 
@@ -437,13 +581,20 @@ func _sync_units() -> void:
 		seen[i] = true
 		if not _nodes.has(i):
 			var s := _sprite(Sprites.atlas(), Rect2(0, 0, 32, 32))
-			var sh := MeshInstance3D.new()
-			sh.mesh = _shadow_mesh
-			sh.material_override = _shadow_mat
+			# Sagoma che traspare quando il rilievo copre l'unità: si disegna
+			# prima, senza profondità, e lo sprite vero la ricopre dove si vede.
+			s.alpha_cut = SpriteBase3D.ALPHA_CUT_DISABLED
+			s.render_priority = 3
+			var g := _sprite(Sprites.atlas(), Rect2(0, 0, 32, 32))
+			g.alpha_cut = SpriteBase3D.ALPHA_CUT_DISABLED
+			g.no_depth_test = true
+			g.render_priority = 2
+			var tint: Color = UI.TEAM_COLORS[int(u["team"])]
+			g.modulate = Color(tint.r, tint.g, tint.b, 0.5)
+			add_child(g)
 			add_child(s)
-			add_child(sh)
 			var start := tile_top(Vector2i(int(u["x"]), int(u["y"])))
-			_nodes[i] = {"sprite": s, "shadow": sh, "pos": start}
+			_nodes[i] = {"sprite": s, "ghost": g, "pos": start}
 		var node: Dictionary = _nodes[i]
 		var tile := Vector2i(int(u["x"]), int(u["y"]))
 		if node.has("tile") and node["tile"] != tile and bool(u["active"]):
@@ -459,11 +610,11 @@ func _sync_units() -> void:
 		node["target"] = tile_top(tile)
 		node["unit"] = u
 		(node["sprite"] as Sprite3D).visible = visible_unit
-		(node["shadow"] as MeshInstance3D).visible = visible_unit and bool(u["active"])
+		(node["ghost"] as Sprite3D).visible = visible_unit and bool(u["active"])
 	for i in _nodes.keys():
 		if not seen.has(i):
 			(_nodes[i]["sprite"] as Node).queue_free()
-			(_nodes[i]["shadow"] as Node).queue_free()
+			(_nodes[i]["ghost"] as Node).queue_free()
 			_nodes.erase(i)
 
 
@@ -484,17 +635,18 @@ func _sync_loot() -> void:
 		var s := Sprite3D.new()
 		var bag := Items.icon("bag")
 		s.texture = bag if bag != null else Items.bag_texture(rarity)
-		s.pixel_size = PX * (0.8 if bag != null else 1.2)
+		s.pixel_size = PX
+		s.scale.y = _stretch()
 		s.billboard = BaseMaterial3D.BILLBOARD_FIXED_Y
 		s.shaded = false
 		s.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
 		s.alpha_cut = SpriteBase3D.ALPHA_CUT_DISCARD
 		# Più oggetti sulla stessa casella si dispongono a ventaglio.
 		var off := Vector3(0.18 * k - 0.1, 0.0, 0.12 * k)
-		s.set_meta("base", tile_top(p) + off + Vector3(0, 1.05, 0))
+		s.set_meta("base", tile_top(p) + off)
 		s.set_meta("phase", float(p.x * 7 + p.y * 3 + k))
 		s.set_meta("glow", rarity in ["epic", "legendary"])
-		s.position = s.get_meta("base")
+		s.position = tile_top(p)
 		# Scintilla del colore della rarità sopra il sacchetto.
 		var sp := Sprite3D.new()
 		sp.texture = Items.spark_texture(rarity)
@@ -513,7 +665,8 @@ func _animate_loot() -> void:
 	for s in _loot_nodes:
 		var sp := s as Sprite3D
 		var ph: float = sp.get_meta("phase")
-		sp.position = (sp.get_meta("base") as Vector3) + Vector3(0, 0.06 * sin(time * 3.0 + ph), 0)
+		sp.scale.y = _stretch()
+		sp.position = _stand(sp.get_meta("base"), 36.0 + roundf(sin(time * 3.0 + ph)) * 2.0)
 		if bool(sp.get_meta("glow")):
 			var g := 1.0 + 0.35 * (0.5 + 0.5 * sin(time * 5.0 + ph))
 			sp.modulate = Color(g, g, g)
@@ -525,7 +678,6 @@ func _fx_sprite(kind: String) -> Sprite3D:
 	var c := VFX_CELL
 	var s := _sprite(VFX_TEX, Rect2(0, VFX_ROWS.find(kind) * c, c, c))
 	# Gli effetti PixelLab sono più fini: stessa ampiezza a schermo, pixel più piccoli.
-	s.pixel_size = PX * (0.6 if c > 32.0 else 1.0)
 	s.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	s.render_priority = 2
 	s.no_depth_test = true
@@ -624,16 +776,22 @@ func _anim_on(unit: int, kind: String) -> bool:
 func add_float(p: Vector2i, text: String, color: Color) -> void:
 	if not in_bounds(p):
 		return
-	var stacked := floats.filter(func(f: Dictionary) -> bool: return f["tile"] == p and f["t"] < 0.8).size()
-	floats.append({"tile": p, "world": tile_top(p) + Vector3(0, 1.9 + 0.35 * stacked, 0), "text": text, "color": color, "t": 0.0})
+	floats.append({"tile": p, "world": tile_top(p) + Vector3(0, 1.9, 0), "text": text, "color": color, "t": 0.0})
 
 
 func _process(delta: float) -> void:
 	time += delta
 	_animate_loot()
 	yaw = lerpf(yaw, yaw_target, minf(1.0, delta * 10.0))
-	zoom = lerpf(zoom, zoom_target, minf(1.0, delta * 10.0))
+	if absf(yaw - yaw_target) < 0.05:
+		yaw = yaw_target
+	var goal := _zoom_for(mag)
+	zoom = lerpf(zoom, goal, minf(1.0, delta * 12.0))
+	if absf(zoom - goal) < 0.02:
+		zoom = goal
+	_show_view()
 	_place_camera()
+	_settle()
 	var right := cam.global_transform.basis.x
 	var toward := cam.global_transform.basis.z
 	right.y = 0
@@ -686,17 +844,25 @@ func _process(delta: float) -> void:
 			s.modulate = Color(1, 0.45, 0.45)
 		else:
 			s.modulate = Color(1, 1, 1, 0.7 if ko else 1.0)
-		s.position = pos + Vector3(0, 32 * PX / 2.0 - 2 * PX, 0) + shake
-		(node["shadow"] as MeshInstance3D).position = pos + Vector3(0, 0.01, 0)
+		s.scale.y = _stretch()
+		# Due pixel vuoti sotto i piedi nel disegno.
+		s.position = _stand(pos, 28.0) + shake
+		var g: Sprite3D = node["ghost"]
+		g.region_rect = s.region_rect
+		g.flip_h = s.flip_h
+		g.scale = s.scale
+		g.position = s.position
 	if active >= 0 and _nodes.has(active) and bool(_nodes[active]["unit"]["active"]):
 		_arrow.visible = true
-		_arrow.position = (_nodes[active]["pos"] as Vector3) + Vector3(0, 2.15 + sin(time * 4.0) * 0.06, 0)
+		_arrow.scale.y = _stretch()
+		_arrow.position = _stand(_nodes[active]["pos"], 92.0 + roundf(sin(time * 4.0) * 1.5) * 2.0)
 	else:
 		_arrow.visible = false
 	for f in floats:
 		f["t"] += delta
 	floats = floats.filter(func(f: Dictionary) -> bool: return f["t"] < 1.4)
 	_update_fx(delta)
+	_fade_plants(delta)
 	_draw_overlay()
 
 
@@ -705,56 +871,40 @@ func _draw_overlay() -> void:
 	if w == 0:
 		return
 	_overlay_mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLES)
-	var any := false
-	# Caselle evidenziate: riempimento che pulsa piano e bordo luminoso, ben
-	# visibili anche sopra le texture e con la resa VGA.
-	var pulse := 0.62 + 0.13 * sin(time * 4.0)
+	# Caselle evidenziate: riempimento che pulsa piano e bordo luminoso.
+	var pulse := 0.88 + 0.12 * sin(time * 4.0)
 	for p in highlight:
 		var col: Color = highlight[p]
-		_tile_quad(p, Color(col.r, col.g, col.b, col.a * pulse), 0.0)
-		_tile_border(p, Color(col.r, col.g, col.b, 0.0).lightened(0.45) + Color(0, 0, 0, col.a * 0.95), 0.07)
-		any = true
+		_mark(tile_top(p), 0, Color(col.r, col.g, col.b, pulse), 0.015)
 	for p in area:
-		_tile_quad(p, Color(1, 0.62, 0.15, 0.55), 0.0)
-		any = true
+		_mark(tile_top(p), 1, Color(1, 0.66, 0.2, 1.0), 0.02)
+	for i in _nodes:
+		var u: Dictionary = _nodes[i]["unit"]
+		if not bool(u["active"]):
+			continue
+		_mark(_nodes[i]["pos"], 3, Color.WHITE, 0.025)
+		var ring: Color = UI.TEAM_COLORS[int(u["team"])]
+		if i == active:
+			ring = ring.lerp(UI.ACCENT, 0.5 + 0.5 * sin(time * 5.0))
+		_mark(_nodes[i]["pos"], 4, ring.lightened(0.15), 0.03)
 	if in_bounds(hover):
-		var a := 0.6 + 0.3 * sin(time * 6.0)
-		_tile_border(hover, Color(1, 0.97, 0.8, a))
-		any = true
-	if not any:
-		_tile_quad(Vector2i(0, 0), Color(0, 0, 0, 0), 0.0)
+		_mark(tile_top(hover), 2, Color(1, 0.95, 0.7, 0.8 + 0.2 * sin(time * 6.0)), 0.035)
+	_mark(Vector3.ZERO, 0, Color(0, 0, 0, 0), 0.0)
 	_overlay_mesh.surface_end()
 
 
-func _tile_quad(p: Vector2i, col: Color, inset: float) -> void:
-	if not in_bounds(p):
-		return
-	var y := top_y(p.x, p.y) + 0.015
-	var a := Vector3(p.x + inset, y, p.y + inset)
-	var b := Vector3(p.x + 1 - inset, y, p.y + inset)
-	var c := Vector3(p.x + 1 - inset, y, p.y + 1 - inset)
-	var d := Vector3(p.x + inset, y, p.y + 1 - inset)
-	for v in [a, b, c, a, c, d]:
+## Un segno della striscia `_marks_texture` steso sul terreno, col centro in `at`.
+func _mark(at: Vector3, cell: int, col: Color, lift: float) -> void:
+	# Angoli del rombo sullo schermo: alto, destra, basso, sinistra.
+	var turn := deg_to_rad(maxi(0, _view_q) * 90.0)
+	var pts := []
+	for c in [Vector3(-0.5, 0, -0.5), Vector3(0.5, 0, -0.5), Vector3(0.5, 0, 0.5), Vector3(-0.5, 0, 0.5)]:
+		pts.append(at + (c as Vector3).rotated(Vector3.UP, turn) + Vector3(0, lift, 0))
+	var uv := [Vector2(16, 0), Vector2(32, 8), Vector2(16, 16), Vector2(0, 8)]
+	for i in [0, 1, 2, 0, 2, 3]:
 		_overlay_mesh.surface_set_color(col)
-		_overlay_mesh.surface_add_vertex(v)
-
-
-func _tile_border(p: Vector2i, col: Color, t := 0.09) -> void:
-	var y := top_y(p.x, p.y) + 0.02
-	var rects := [
-		[Vector2(0, 0), Vector2(1, t)], [Vector2(0, 1 - t), Vector2(1, 1)],
-		[Vector2(0, 0), Vector2(t, 1)], [Vector2(1 - t, 0), Vector2(1, 1)],
-	]
-	for r in rects:
-		var lo: Vector2 = r[0]
-		var hi: Vector2 = r[1]
-		var a := Vector3(p.x + lo.x, y, p.y + lo.y)
-		var b := Vector3(p.x + hi.x, y, p.y + lo.y)
-		var c := Vector3(p.x + hi.x, y, p.y + hi.y)
-		var d := Vector3(p.x + lo.x, y, p.y + hi.y)
-		for v in [a, b, c, a, c, d]:
-			_overlay_mesh.surface_set_color(col)
-			_overlay_mesh.surface_add_vertex(v)
+		_overlay_mesh.surface_set_uv((uv[i] + Vector2(cell * 32, 0)) / Vector2(160, 16))
+		_overlay_mesh.surface_add_vertex(pts[i])
 
 
 ## Disegna barre degli HP e numeri fluttuanti su un Control in coordinate di
@@ -792,10 +942,21 @@ func draw_hud(ci: CanvasItem, scale: float, font: Font) -> void:
 			for r in [Rect2(-3, 0, 7, 2), Rect2(-3, -2, 1, 2), Rect2(0, -3, 1, 3), Rect2(3, -2, 1, 2)]:
 				ci.draw_rect(Rect2(c + r.position * s, r.size * s), UI.ACCENT)
 			ci.draw_rect(Rect2(c + Vector2(0, 0.5) * s, Vector2(s, s)), UI.BAD)
+	# Scritte che salgono: contorno di un pixel, impilate senza accavallarsi.
+	var taken: Array[Rect2] = []
 	for f in floats:
-		var a := clampf(1.4 - float(f["t"]), 0.0, 1.0)
-		var col: Color = f["color"]
-		col.a = a
-		var at := screen_of(f["world"] as Vector3) * scale + Vector2(-14, -float(f["t"]) * 30)
-		ci.draw_string_outline(font, at, f["text"], HORIZONTAL_ALIGNMENT_LEFT, -1, 22, 6, Color(0.05, 0.03, 0.1, a))
-		ci.draw_string(font, at, f["text"], HORIZONTAL_ALIGNMENT_LEFT, -1, 22, col)
+		var t: float = f["t"]
+		var wide := font.get_string_size(f["text"], HORIZONTAL_ALIGNMENT_LEFT, -1, UI.FONT_M).x
+		var at := (screen_of(f["world"]) * scale + Vector2(-wide / 2.0, -22.0 * minf(t, 1.0))).round()
+		var box := Rect2(at - Vector2(1, 12), Vector2(wide + 2, 15))
+		for r in taken:
+			if r.intersects(box):
+				at.y += r.position.y - 15 - box.position.y
+				box.position.y = r.position.y - 15
+		taken.append(box)
+		# Niente dissolvenza: con 256 colori sporcherebbe, si spegne a scatti.
+		if t > 1.15 and int(t * 20.0) % 2 == 0:
+			continue
+		for o in [Vector2(-1, 0), Vector2(1, 0), Vector2(0, -1), Vector2(0, 1), Vector2(1, 1)]:
+			ci.draw_string(font, at + o, f["text"], HORIZONTAL_ALIGNMENT_LEFT, -1, UI.FONT_M, Color("0b0a1a"))
+		ci.draw_string(font, at, f["text"], HORIZONTAL_ALIGNMENT_LEFT, -1, UI.FONT_M, f["color"])

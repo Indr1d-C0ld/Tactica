@@ -106,10 +106,10 @@ func _fill() -> void:
 func _row(e: Dictionary) -> Control:
 	var done: bool = e["unlocked_at"] != null
 	var tier := str(e["tier"])
-	var box := UI.hbox(12)
+	var box := UI.hbox(8)
 	# Icona della categoria e medaglia del grado, spente finché manca.
-	box.add_child(icon_rect(str(e["category"]), 48, not done))
-	box.add_child(icon_rect("medaglia_" + tier, 48, not done))
+	box.add_child(icon_rect(str(e["category"]), 32, not done))
+	box.add_child(icon_rect("medaglia_" + tier, 32, not done))
 	var text := UI.vbox(2)
 	text.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	var title := "%s  ·  %s" % [e["name"], TIER_NAMES.get(tier, tier)]
@@ -120,7 +120,7 @@ func _row(e: Dictionary) -> Control:
 	text.add_child(desc)
 	box.add_child(text)
 	var right := UI.vbox(2)
-	right.custom_minimum_size = Vector2(260, 0)
+	right.custom_minimum_size = Vector2(220, 0)
 	if done:
 		right.add_child(UI.label("Sbloccato il " + Stats.date(int(e["unlocked_at"]), false), 16, UI.GOOD))
 	else:
@@ -129,12 +129,12 @@ func _row(e: Dictionary) -> Control:
 		bar.max_value = target
 		bar.value = int(e["progress"])
 		bar.show_percentage = false
-		bar.custom_minimum_size = Vector2(240, 12)
+		bar.custom_minimum_size = Vector2(210, 10)
 		right.add_child(bar)
 		right.add_child(UI.label("%d / %d" % [int(e["progress"]), target], 16, UI.MUTED))
 	right.add_child(UI.label("ce l'ha il %d%% dei giocatori" % int(round(float(e["rarity"]))), 16, UI.MUTED))
 	box.add_child(right)
-	return UI.panel(box, 8)
+	return UI.panel(box, 0)
 
 
 ## Avviso per i traguardi appena sbloccati (dal campo `new_achievements` di /api/me).
@@ -146,20 +146,28 @@ static func toast(parent: Control, list: Array) -> void:
 	for a in list:
 		lines.append("★ %s (%s)" % [a["name"], TIER_NAMES.get(str(a["tier"]), "")])
 		coins += int(a["coins"])
-	var shown := lines.slice(0, 6)
-	if lines.size() > 6:
-		shown.append("…e altri %d" % (lines.size() - 6))
-	var box := UI.vbox(4)
-	box.add_child(icon_rect("medaglia_" + str(list[0]["tier"]), 64))
-	box.add_child(UI.label("Traguardo sbloccato!" if list.size() == 1 else "%d traguardi sbloccati!" % list.size(), 26, UI.ACCENT))
+	var shown := lines.slice(0, 3)
+	if lines.size() > 3:
+		shown.append("…e altri %d" % (lines.size() - 3))
+	var box := UI.hbox(8)
+	box.add_child(icon_rect("medaglia_" + str(list[0]["tier"]), 32))
+	var text := UI.vbox(1)
+	text.add_child(UI.label(("Traguardo sbloccato!" if list.size() == 1 else "%d traguardi sbloccati!" % list.size()) + "  +%d monete" % coins, 0, UI.ACCENT))
 	for l in shown:
-		box.add_child(UI.label(l, 16))
-	box.add_child(UI.label("+%d monete" % coins, 16, UI.GOOD))
-	var p := UI.panel(box, 14)
+		text.add_child(UI.label(l, 12))
+	box.add_child(text)
+	var p := UI.panel(box, 0)
 	p.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	# In basso a destra, uno alla volta: un avviso nuovo sostituisce il vecchio.
+	var old := parent.get_node_or_null("Avviso")
+	if old != null:
+		old.name = "AvvisoVecchio"
+		old.queue_free()
+	p.name = "Avviso"
 	parent.add_child(p)
-	p.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP)
-	p.position.y = 70
+	p.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_RIGHT, Control.PRESET_MODE_MINSIZE, 10)
+	p.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	p.grow_vertical = Control.GROW_DIRECTION_BEGIN
 	p.modulate.a = 0.0
 	var sfx := parent.get_node_or_null("/root/Sfx")
 	if sfx != null:

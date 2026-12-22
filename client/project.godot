@@ -11,10 +11,10 @@ Net="*res://scripts/net.gd"
 Sfx="*res://scripts/sfx.gd"
 
 [display]
-window/size/viewport_width=1280
-window/size/viewport_height=720
-window/stretch/mode="canvas_items"
-window/stretch/aspect="expand"
+window/size/viewport_width=960
+window/size/viewport_height=540
+window/stretch/mode="viewport"
+window/stretch/aspect="keep"
 
 [rendering]
 

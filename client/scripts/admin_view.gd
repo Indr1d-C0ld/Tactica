@@ -110,16 +110,17 @@ func _overview() -> void:
 
 ## Conferma prima delle azioni pesanti.
 func _confirm(text: String, action: Callable) -> void:
-	var dlg := ConfirmationDialog.new()
-	dlg.dialog_text = text
-	dlg.ok_button_text = "Conferma"
-	dlg.cancel_button_text = "Annulla"
-	dlg.confirmed.connect(func() -> void: action.call())
-	dlg.visibility_changed.connect(func() -> void:
-		if not dlg.visible:
-			dlg.queue_free())
-	add_child(dlg)
-	dlg.popup_centered()
+	var l := UI.label(text)
+	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	l.custom_minimum_size = Vector2(400, 0)
+	# Sopra tutta la schermata, non dentro la scheda che scorre.
+	var host: Control = get_tree().current_scene.current
+	var dlg := UI.modal(host, "Conferma", l, "Annulla")
+	var ok := UI.button("Conferma", func() -> void:
+		dlg.queue_free()
+		action.call())
+	ok.theme_type_variation = "MainButton"
+	(dlg.get_meta("row") as Control).add_child(ok)
 
 
 # ------------------------------------------------------------------ utenti
@@ -321,7 +322,7 @@ func _settings() -> void:
 	ach.text = "Monete in premio per i traguardi"
 	ach.button_pressed = bool(s.get("achievement_coins", true))
 	var motd := UI.line_edit("Messaggio per tutti i giocatori (vuoto = nessuno)", str(s["motd"]))
-	motd.custom_minimum_size = Vector2(700, 0)
+	motd.custom_minimum_size = Vector2(560, 0)
 	var start := SpinBox.new()
 	start.max_value = 1000000
 	start.step = 50
