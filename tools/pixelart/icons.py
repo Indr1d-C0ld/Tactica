@@ -1,5 +1,5 @@
-"""Icone 32x32 disegnate in casa: armi e vesti nuove, leggendari, gemme,
-essenze, catalizzatori, consumabili e pergamene che PixelLab non ha ancora.
+"""Icone 32x32 disegnate in casa col pennello di `brush.py`: armi e vesti nuove, leggendari, gemme,
+essenze, catalizzatori, consumabili e pergamene.
 
 Ogni pezzo è una sagoma con un suo rilievo: la luce viene dall'alto a sinistra,
 la rampa va dal più scuro al più chiaro, il contorno è quasi nero e dove un
@@ -14,18 +14,24 @@ from __future__ import annotations
 
 import colorsys
 import math
+import os
 import subprocess
 import sys
+from multiprocessing import Pool
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image
 
 HERE = Path(__file__).parent
+sys.path.insert(0, str(HERE))
+
+import brush  # noqa: E402
+
 ROOT = HERE.parents[1]
 DONE = HERE / "pixellab" / "icons"
 OUT = HERE / "pixellab" / "icons_extra"
-N, S = 32, 8
+N = 32
 
 
 def hx(*cs):
@@ -44,7 +50,7 @@ CLOTH_B = hx("0c1034", "1a2464", "2c449c", "4c70cc", "80a4ee", "c4dcff")
 CLOTH_P = hx("1c0c34", "3a1c64", "5e3498", "8a58c8", "b88cec", "e8d0ff")
 CLOTH_W = hx("3a3c58", "686c8c", "989cb8", "c4c8da", "e6e8f2", "ffffff")
 SAND = hx("4a2a14", "86562a", "bc8844", "e2b868", "f6de9c", "fff6d8")
-PAPER = hx("4c3018", "86602f", "b88e52", "dab87c", "f0dcaa", "fff8dc")
+PAPER = hx("44220f", "80502c", "b88450", "deb47c", "f4d8a6", "fff0d0")
 BONE = hx("40342c", "746050", "a89478", "d2c2a0", "eee4c8", "fffcf0")
 FIRE = hx("3c0a10", "8c1c14", "d44a14", "f88a1c", "fecc48", "fffcc8")
 ICE = hx("0c2048", "1c4c8c", "3c88c8", "74c0ea", "b4e8fc", "ffffff")
@@ -63,140 +69,68 @@ def lum(c):
     return 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2]
 
 
-class Icon:
-    """Tela 32x32: `a` colori, `m` pezzo che occupa ogni pixel (0 = vuoto)."""
+class Icon(brush.Canvas):
+    """Tela 32x32 sul pennello comune: fili scuri tra i pezzi, contorno quasi nero attorno."""
 
     def __init__(self):
-        self.a = np.zeros((N, N, 3), int)
-        self.m = np.zeros((N, N), int)
-        self.edge = np.zeros((N, N), bool)
-        self.n = 0
+        super().__init__(N, bg=(0, 0, 0))
         self.glow = []
 
-    # ------------------------------------------------------------ sagome
-
-    def mask(self, draw):
-        im = Image.new("L", (N * S, N * S), 0)
-        draw(ImageDraw.Draw(im))
-        v = np.asarray(im, float).reshape(N, S, N, S).mean(axis=(1, 3)) / 255
-        return v >= 0.5
-
-    def poly(self, pts, ramp, **k):
-        return self.part(self.mask(lambda d: d.polygon([(x * S, y * S) for x, y in pts], fill=255)), ramp, **k)
-
-    def oval(self, cx, cy, rx, ry, ramp, **k):
-        k.setdefault("ball", (cx, cy, rx, ry))
-        return self.part(self.mask(lambda d: d.ellipse([(cx - rx) * S, (cy - ry) * S, (cx + rx) * S, (cy + ry) * S], fill=255)), ramp, **k)
-
-    def ring(self, cx, cy, rx, ry, w, ramp, **k):
-        def dr(d):
-            d.ellipse([(cx - rx) * S, (cy - ry) * S, (cx + rx) * S, (cy + ry) * S], fill=255)
-            d.ellipse([(cx - rx + w) * S, (cy - ry + w) * S, (cx + rx - w) * S, (cy + ry - w) * S], fill=0)
-        return self.part(self.mask(dr), ramp, **k)
+    def part(self, hi, ramp, flat=False, line=True, lift=0.0, depth=2.6, **k):
+        if flat:
+            k["gain"], lift = 0.0, lift - 0.05
+        if line is True:
+            line = tuple(int(v * 0.42) for v in ramp[0])
+        return super().part(hi, ramp, depth=depth, lift=lift, line=line or None, **k)
 
     def path(self, pts, w, ramp, **k):
-        """Asta o nastro: spezzata di larghezza `w` (un numero, o inizio e fine)."""
-        w0, w1 = (w, w) if not isinstance(w, tuple) else w
-
-        def dr(d):
-            t = 0.0
-            tot = sum(math.dist(a, b) for a, b in zip(pts, pts[1:])) or 1
-            for a, b in zip(pts, pts[1:]):
-                ln = math.dist(a, b)
-                k2 = max(2, int(ln * 4))
-                for i in range(k2 + 1):
-                    x, y = a[0] + (b[0] - a[0]) * i / k2, a[1] + (b[1] - a[1]) * i / k2
-                    r = (w0 + (w1 - w0) * (t + ln * i / k2) / tot) / 2
-                    d.ellipse([(x - r) * S, (y - r) * S, (x + r) * S, (y + r) * S], fill=255)
-                t += ln
-        return self.part(self.mask(dr), ramp, **k)
-
-    # ------------------------------------------------------------ rilievo
-
-    def part(self, mask, ramp, ball=None, lift=0.0, flat=False, depth=3.0, grain=0.0, line=True):
-        self.n += 1
-        ys, xs = np.nonzero(mask)
-        if not len(ys):
-            return mask
-        if ball:
-            cx, cy, rx, ry = ball
-            nx, ny = (xs + 0.5 - cx) / rx, (ys + 0.5 - cy) / ry
-            nz = np.sqrt(np.clip(1.0 - nx * nx - ny * ny, 0.03, 1))
-            l = -0.55 * nx - 0.62 * ny + 0.56 * nz
-        elif flat:
-            l = np.full(len(ys), 0.45)
-        else:
-            h = self.height(mask, depth)
-            gy, gx = np.gradient(np.pad(h, 1))
-            gy, gx = gy[1:-1, 1:-1][ys, xs], gx[1:-1, 1:-1][ys, xs]
-            l = 0.50 - 0.42 * gx - 0.50 * gy
-            l = l / np.sqrt(1 + 0.18 * (gx * gx + gy * gy))
-        if grain:
-            l = l + grain * (((xs * 7 + ys * 13) % 5) / 4 - 0.5)
-        t = np.clip((l + lift) * len(ramp), 0, len(ramp) - 0.01).astype(int)
-        # Dove il pezzo ne copre un altro, un filo d'ombra sul bordo.
-        if line:
-            under = self.m > 0
-            up = self.grow(mask) & ~mask & under
-            self.a[up] = (self.a[up] * 0.42).astype(int)
-        self.a[ys, xs] = np.array(ramp)[t]
-        self.m[ys, xs] = self.n
-        return mask
-
-    @staticmethod
-    def grow(m):
-        p = np.pad(m, 1)
-        return (p[:-2, 1:-1] | p[2:, 1:-1] | p[1:-1, :-2] | p[1:-1, 2:]) | m
-
-    @staticmethod
-    def height(m, depth):
-        h, cur = np.zeros(m.shape), m.copy()
-        for i in range(int(depth)):
-            h += cur
-            p = np.pad(cur, 1)
-            cur = cur & p[:-2, 1:-1] & p[2:, 1:-1] & p[1:-1, :-2] & p[1:-1, 2:]
-        return h
-
-    def px(self, pts, c):
-        for x, y in pts:
-            if 0 <= x < N and 0 <= y < N:
-                self.a[y, x] = c
-                self.m[y, x] = self.m[y, x] or self.n or 1
+        """Asta o nastro: spezzata di larghezza `w` (un numero, o le larghezze lungo il tratto)."""
+        return self.stroke(pts, list(w) if isinstance(w, tuple) else w, ramp, smooth=False, **k)
 
     def shine(self, x, y, c=(255, 255, 255), r=1):
-        self.px([(x, y)] + [(x + d * i, y + e * i) for i in range(1, r + 1) for d, e in ((1, 0), (-1, 0), (0, 1), (0, -1))], c)
+        self.px([(x, y)] + [(x + d * j, y + e * j) for j in range(1, r + 1) for d, e in ((1, 0), (-1, 0), (0, 1), (0, -1))], c)
 
     def spark(self, x, y, c, r=1):
         """Scintilla fuori dalla sagoma, senza contorno."""
-        self.glow += [(x, y, c)] + [(x + d * i, y + e * i, c) for i in range(1, r + 1) for d, e in ((1, 0), (-1, 0), (0, 1), (0, -1))]
-
-    def aura(self, c, r=2, k=0.7):
-        self._aura = (c, r, k)
+        self.glow += [(x, y, c)] + [(x + d * j, y + e * j, c) for j in range(1, r + 1) for d, e in ((1, 0), (-1, 0), (0, 1), (0, -1))]
 
     def image(self):
         m = self.m > 0
         out = np.zeros((N, N, 4), np.uint8)
-        ol = self.grow(m) & ~m
-        # Contorno: il colore vicino molto scurito, non nero piatto.
-        for y, x in zip(*np.nonzero(ol)):
+        ol = brush.grow(m) & ~m
+        for y, x in zip(*np.nonzero(ol)):  # il contorno prende appena il colore vicino
             near = [self.a[yy, xx] for yy, xx in ((y - 1, x), (y + 1, x), (y, x - 1), (y, x + 1)) if 0 <= yy < N and 0 <= xx < N and m[yy, xx]]
-            c = np.mean(near, axis=0) * 0.16 + np.array([8, 6, 16])
+            c = np.mean(near, axis=0) * 0.10 + np.array([7, 5, 12])
             out[y, x] = (*c.astype(int), 255)
         out[m] = np.dstack([np.clip(self.a, 0, 255), np.full((N, N), 255)])[m]
-        if getattr(self, "_aura", None):
-            c, r, k = self._aura
-            cur = m | ol
-            for i in range(r):
-                nxt = self.grow(cur)
-                rim = nxt & ~cur
-                for y, x in zip(*np.nonzero(rim)):
-                    if i == 0 or (x + y) % 2 == 0:
-                        out[y, x] = (*c, int(255 * k * (1 - i / (r + 0.5))))
-                cur = nxt
         for x, y, c in self.glow:
             if 0 <= x < N and 0 <= y < N and not (m[y, x] or ol[y, x]):
                 out[y, x] = (*c, 255)
         return Image.fromarray(out, "RGBA")
+
+
+def turn(pts, cx=0.0, cy=0.0, k=1.0, ang=0.0):
+    """Porta dei punti disegnati attorno allo zero in (cx, cy), scalati e ruotati."""
+    c, q = math.cos(ang), math.sin(ang)
+    return [(cx + k * (x * c - y * q), cy + k * (x * q + y * c)) for x, y in pts]
+
+
+def star_pts(n, r, q, a0=-90.0):
+    return [((r if j % 2 == 0 else q) * math.cos(math.radians(a0 + j * 180 / n)), (r if j % 2 == 0 else q) * math.sin(math.radians(a0 + j * 180 / n))) for j in range(2 * n)]
+
+
+def shard(i, base, tip, w, ramp, lift=0.0):
+    """Scheggia a due facce: chiara a sinistra, scura a destra."""
+    (x0, y0), (x1, y1) = base, tip
+    d = math.dist(base, tip)
+    ux, uy = (x1 - x0) / d, (y1 - y0) / d
+    nx, ny = -uy, ux
+    if nx > 0:
+        nx, ny = -nx, -ny
+    s1, s2 = (x0 + ux * d * 0.62, y0 + uy * d * 0.62), (x0, y0)
+    i.poly([(s2[0] + nx * w * 0.7, s2[1] + ny * w * 0.7), (s1[0] + nx * w, s1[1] + ny * w), tip, (s1[0] - nx * w, s1[1] - ny * w), (s2[0] - nx * w * 0.7, s2[1] - ny * w * 0.7)], ramp, flat=True, lift=-0.12)
+    i.poly([(s2[0] + nx * w * 0.7, s2[1] + ny * w * 0.7), (s1[0] + nx * w, s1[1] + ny * w), tip, (s1[0] + nx * w * 0.1, s1[1] + ny * w * 0.1), (s2[0], s2[1])], ramp, flat=True, lift=0.2 + lift, line=False)
+    i.poly([(s1[0] + nx * w, s1[1] + ny * w), tip, (s1[0] + nx * w * 0.1, s1[1] + ny * w * 0.1)], ramp, flat=True, lift=0.38 + lift, line=False)
 
 
 # ------------------------------------------------------------------ basi nuove
@@ -222,15 +156,21 @@ def fac(i, blade=STEEL, wood=WOOD, tie=CLOTH_R):
 
 
 def clx(i, frame=GOLD, sand=SAND, glass=ICE):
-    i.poly([(9, 7), (23, 7), (22, 12), (17.5, 16), (22, 20), (23, 25), (9, 25), (10, 20), (14.5, 16), (10, 12)], glass, lift=0.1)
-    i.poly([(11.5, 10), (20.5, 10), (16, 15)], sand, line=False)
-    i.poly([(10.5, 24.5), (21.5, 24.5), (19, 20.5), (16, 18.5), (13, 20.5)], sand, line=False)
-    i.px([(16, 15), (16, 16), (16, 17), (16, 18)], sand[4])
-    for y in (4.5, 27.5):
-        i.poly([(6, y - 2), (26, y - 2), (26, y + 2), (6, y + 2)], frame)
-    for x in (7.5, 24.5):
-        i.path([(x, 7), (x, 25)], 1.9, frame)
-    i.px([(12, 9), (12, 10), (13, 11), (12, 22)], (255, 255, 255))
+    pale = [glass[1], glass[2], glass[3], glass[4], glass[5], glass[5]]
+    i.path([(16, 5), (16, 27)], 1.6, frame, lift=-0.25)
+    i.oval(16, 10.6, 6.6, 5.8, pale)
+    i.oval(16, 21.4, 6.6, 5.8, pale)
+    i.poly([(14.4, 14), (17.6, 14), (17.6, 18), (14.4, 18)], pale, line=False)
+    i.blob([(11.2, 11.4), (16, 10.6), (20.8, 11.4), (17.6, 14.6), (16, 15.6), (14.4, 14.6)], sand, line=False)
+    i.blob([(10.8, 24.6), (13, 22), (16, 20.2), (19, 22), (21.2, 24.6), (16, 26.4)], sand, line=False)
+    i.px([(16, 15), (16, 16), (16, 17), (16, 18), (16, 19)], sand[4])
+    i.px([(12, 8), (12, 9), (13, 7), (11, 20), (11, 21), (12, 19)], (255, 255, 255))
+    for x, l in ((7.6, 0.05), (24.4, -0.12)):
+        i.path([(x, 5), (x, 27)], 2.2, frame, lift=l)
+        i.oval(x, 16, 1.9, 1.5, frame)
+    for y in (4.4, 27.6):
+        i.poly([(5, y - 1.6), (27, y - 1.6), (28, y + 0.2), (27, y + 1.9), (5, y + 1.9), (4, y + 0.2)], frame)
+    i.px([(7, 3), (8, 3), (9, 3), (7, 27), (8, 27)], frame[5])
 
 
 def ven(i, cloth=CLOTH_R, rib=BONE, tip=STEEL):
@@ -293,64 +233,83 @@ def tri(i, blade=STEEL, wood=WOOD, tie=CLOTH_B):
 
 
 def gre(i, body=LEATHER, strap=WOOD, metal=BRASS):
-    i.path([(12, 8), (12, 3), (16, 1.6), (20, 3), (20, 8)], 1.6, strap)
-    i.path([(9, 14), (3, 17), (2, 21)], 1.6, strap)
-    i.path([(23, 14), (29, 17), (30, 21)], 1.6, strap)
-    i.poly([(11, 6), (21, 6), (22, 13), (25, 16), (26, 30), (22, 28.6), (16, 30), (10, 28.6), (6, 30), (7, 16), (10, 13)], body, grain=0.08)
-    i.path([(12, 8), (20, 8)], 1.2, metal, line=False)
-    i.path([(8, 15.6), (24, 15.6)], 1.8, strap)
-    i.poly([(11, 19), (21, 19), (20.4, 25), (11.6, 25)], body, lift=0.14)
-    i.path([(14, 21), (14, 16.4)], 1.4, STEEL)
-    i.path([(18, 21), (18.4, 16)], 1.6, CLOTH_R)
-    i.px([(12, 7), (19, 7), (11, 19), (20, 19)], metal[4])
+    i.stroke([(12, 8), (11, 3.4), (16, 1.4), (21, 3.4), (20, 8)], 1.8, strap)
+    i.stroke([(8, 15), (4, 16), (2.6, 20), (4, 23)], [2, 1.4], strap)
+    i.stroke([(24, 15), (28, 16), (29.4, 20), (28, 23)], [2, 1.4], strap)
+    i.blob([(11, 7), (16, 6.2), (21, 7), (21.6, 12), (24.8, 16), (26.2, 24), (25.4, 29.6), (21, 28.4), (16, 30.2), (11, 28.4), (6.6, 29.6), (5.8, 24), (7.2, 16), (10.4, 12)], body, folds=(0.05, 7, 0.07))
+    i.path([(11.6, 8.4), (20.4, 8.4)], 1, metal, line=False)
+    i.path([(7.4, 15.6), (24.6, 15.6)], 2.4, strap)
+    i.poly([(14, 14), (18, 14), (18, 17.4), (14, 17.4)], metal)
+    i.px([(15, 15), (16, 15), (15, 16), (16, 16)], strap[0])
+    i.path([(12.6, 24), (11.6, 17.6)], 1.6, STEEL)
+    i.path([(20, 24), (20.6, 18)], 1.8, CLOTH_R)
+    i.path([(20.6, 18.6), (20.8, 17)], 1.6, STEEL)
+    i.blob([(9.4, 20.6), (16, 21.4), (22.6, 20.6), (22, 26), (16, 27.2), (10, 26)], body, lift=0.1)
+    i.path([(16, 21.6), (16, 26.6)], 0.8, [strap[1]] * 6, line=False)
+    i.px([(10, 21), (21, 21), (12, 8), (19, 8)], metal[5])
 
 
 def csc(i, body=CLOTH_G, trim=GOLD, inner=CLOTH_W):
-    i.poly([(11, 4), (5, 7), (1, 16), (6, 19), (9, 14)], body, lift=-0.05)
-    i.poly([(21, 4), (27, 7), (31, 16), (26, 19), (23, 14)], body, lift=-0.12)
-    i.poly([(10, 4), (22, 4), (24, 14), (26, 28), (6, 28), (8, 14)], body)
-    i.poly([(12, 3), (20, 3), (16, 12)], inner)
-    i.path([(12, 3), (16, 12), (16, 28)], 1.6, trim)
-    i.path([(20, 3), (16, 12)], 1.6, trim)
-    i.path([(8, 18), (24, 18)], 2.4, trim)
-    i.path([(6, 27.5), (26, 27.5)], 1.6, trim, line=False)
+    i.blob([(11, 4.4), (6, 6.4), (2.6, 13), (1.4, 19), (5.6, 21), (8, 17), (11, 12)], body, folds=(0.9, 5, 0.08))
+    i.blob([(21, 4.4), (26, 6.4), (29.4, 13), (30.6, 19), (26.4, 21), (24, 17), (21, 12)], body, folds=(2.2, 5, 0.08), lift=-0.08)
+    i.path([(1.8, 18.6), (6.4, 20.6)], 2, trim)
+    i.path([(30.2, 18.6), (25.6, 20.6)], 2, trim)
+    i.blob([(10.6, 3.6), (16, 5), (21.4, 3.6), (23.6, 10), (23, 17), (25.4, 24), (25.8, 29), (16, 30), (6.2, 29), (6.6, 24), (9, 17), (8.4, 10)], body, folds=(0.0, 6, 0.09))
+    i.poly([(12.4, 3.2), (19.6, 3.2), (16.4, 11)], inner)
+    i.path([(11.8, 3), (16.4, 12), (15.2, 29)], 1.7, trim)
+    i.path([(20.4, 3), (16.4, 12)], 1.7, trim)
+    i.path([(8.8, 18.4), (23.4, 18.4)], 2.6, LEATHER)
+    i.poly([(14, 16.8), (18, 16.8), (18, 20.4), (14, 20.4)], trim)
+    i.path([(6.4, 28.6), (16, 29.6), (25.6, 28.6)], 1.2, trim, line=False)
+    i.px([(12, 14), (12, 23), (20, 14), (20, 24)], trim[4])
 
 
 def mas(i, face=BONE, gem=CLOTH_R, trim=GOLD):
-    i.poly([(5, 6), (10, 3), (16, 5), (22, 3), (27, 6), (27, 16), (23, 24), (16, 30), (9, 24), (5, 16)], face)
-    for x0, s in ((9, 1), (23, -1)):
-        i.poly([(x0, 12), (x0 + 2.5 * s, 10.5), (x0 + 5 * s, 13), (x0 + 3 * s, 15.5)], [(16, 8, 20)] * 6)
-    i.poly([(16, 14), (18, 20), (14, 20)], face, lift=0.1)
-    i.poly([(11, 23), (16, 22), (21, 23), (16, 26)], [(16, 8, 20)] * 6)
-    i.poly([(16, 4), (18.4, 7.5), (16, 11), (13.6, 7.5)], gem)
-    i.path([(6, 17), (10, 20)], 1.4, gem, line=False)
-    i.path([(26, 17), (22, 20)], 1.4, gem, line=False)
-    i.path([(6, 7), (10, 5), (13, 6)], 1.2, trim, line=False)
-    i.path([(26, 7), (22, 5), (19, 6)], 1.2, trim, line=False)
+    for q in (1, -1):  # penne ai lati
+        for (x, y, w), r in zip(((3.4, 4, 2.6), (6, 1.6, 2.8)), (gem, trim)):
+            i.stroke([(16 - q * 8, 11), (16 - q * (15.4 - x), y + 4), (16 - q * (17 - x), y)], [w, w, 0.8], r)
+    i.blob([(6, 8), (11, 4.6), (16, 6), (21, 4.6), (26, 8), (26.4, 15), (23.4, 22), (19.4, 28), (16, 30.4), (12.6, 28), (8.6, 22), (5.6, 15)], face, depth=4)
+    ink = [(18, 8, 20)] * 6
+    for q in (1, -1):
+        i.blob([(16 - q * 8, 12.6), (16 - q * 5.4, 11), (16 - q * 2, 13.6), (16 - q * 4, 16), (16 - q * 7, 15.4)], ink, line=False)
+        i.stroke([(16 - q * 9, 10.4), (16 - q * 5.4, 8.8), (16 - q * 2, 11)], [0.8, 1.6], trim, line=False)
+        i.stroke([(16 - q * 6.6, 17.4), (16 - q * 6, 20.4), (16 - q * 4.6, 22.6)], [1.8, 0.8], gem, line=False)
+        i.px([(16 - q * 5 - (q < 0), 13)], gem[4])
+    i.stroke([(16, 12.6), (16, 18.6)], [1.6, 3.2], face, lift=0.12, line="soft")
+    i.blob([(11.8, 23.4), (16, 22.4), (20.2, 23.4), (16, 26)], ink, line=False)
+    i.px([(13, 24), (15, 24), (17, 24), (19, 24)], face[4])
+    i.poly([(16, 4), (18.4, 7.6), (16, 11.2), (13.6, 7.6)], gem)
+    i.px([(15, 6), (15, 7)], (255, 255, 255))
 
 
 def tia(i, metal=GOLD, gem=CLOTH_B, side=CLOTH_W):
-    i.ring(16, 19, 14, 9, 2.6, metal)
-    i.a[:19][i.m[:19] > 0] = (i.a[:19][i.m[:19] > 0] * 0.55).astype(int)
-    i.path([(2.8, 19), (6, 25), (16, 28), (26, 25), (29.2, 19)], 2.8, metal)
-    for x, y, h in ((8, 24, 8), (24, 24, 8), (16, 26, 16)):
-        i.poly([(x - 3.4, y), (x, y - h), (x + 3.4, y)], metal)
-    i.oval(16, 20, 3, 3.6, gem)
-    i.oval(8, 23, 1.8, 2, side)
-    i.oval(24, 23, 1.8, 2, side)
-    i.px([(15, 18)], (255, 255, 255))
+    dark = [metal[0], metal[0], metal[1], metal[1], metal[2], metal[2]]
+    i.stroke([(3, 19), (8, 15.6), (16, 14.4), (24, 15.6), (29, 19)], 2, dark)  # il giro dietro la testa
+    for x, y, h, w in ((4.8, 23, 8, 2), (27.2, 23, 8, 2), (9.8, 25, 13, 2.8), (22.2, 25, 13, 2.8), (16, 26, 21, 3.6)):
+        i.poly([(x - w, y), (x - w * 0.6, y - h * 0.45), (x, y - h), (x + w * 0.6, y - h * 0.45), (x + w, y)], metal)
+        i.oval(x, y - h - 0.2, 1.3, 1.3, side)
+    i.stroke([(2.8, 19.4), (7, 24), (16, 26.6), (25, 24), (29.2, 19.4)], 3.8, metal)
+    i.stroke([(4, 23), (8, 26), (16, 28.4), (24, 26), (28, 23)], 0.9, [metal[1]] * 6, line=False)
+    i.oval(16, 20, 3.2, 4, gem)
+    i.px([(15, 18), (15, 19), (14, 19)], (255, 255, 255))
+    for x, y in ((8.6, 23.6), (23.4, 23.6)):
+        i.oval(x, y, 1.7, 1.9, gem)
 
 
 def emt(i, metal=IRON, trim=BRASS, lens=BOLT):
-    i.poly([(4, 21), (5, 12), (10, 5), (16, 3), (22, 5), (27, 12), (28, 21), (16, 23)], metal)
-    i.poly([(14.2, 3), (17.8, 3), (18.4, 20), (13.6, 20)], trim)
-    i.path([(3, 21), (10, 23), (16, 23.6), (22, 23), (29, 21)], 3.4, trim)
-    i.poly([(5, 22), (10, 24), (9, 30), (6, 28)], metal)
-    i.poly([(27, 22), (22, 24), (23, 30), (26, 28)], metal, lift=-0.1)
-    for x in (9.8, 22.2):
-        i.oval(x, 15.4, 3.8, 3.8, trim)
-        i.oval(x, 15.4, 2.4, 2.4, lens)
-    i.px([(7, 21), (12, 22), (19, 22), (25, 21)], trim[5])
+    i.blob([(4.6, 19), (5.6, 11), (10, 5), (16, 3), (22, 5), (26.4, 11), (27.4, 19), (16, 21)], metal, depth=5)
+    i.stroke([(16, 2.4), (16, 12)], [3.4, 4.2], trim)
+    for x, y in ((9.4, 8), (22.6, 8), (7, 13), (25, 13)):
+        i.oval(x, y, 1.1, 1.1, trim)
+    i.stroke([(6, 22), (6.4, 26), (9, 29.4)], [4.4, 3], LEATHER)
+    i.stroke([(26, 22), (25.6, 26), (23, 29.4)], [4.4, 3], LEATHER, lift=-0.1)
+    i.stroke([(2.6, 20), (9, 22.2), (16, 23), (23, 22.2), (29.4, 20)], 3.6, trim)
+    i.stroke([(4.4, 15.4), (16, 13.4), (27.6, 15.4)], 2.6, LEATHER)
+    for x in (10.6, 21.4):
+        i.oval(x, 15.6, 5, 5, trim)
+        i.oval(x, 15.6, 3.3, 3.3, lens)
+        i.px([(int(x) - 1, 14), (int(x) - 1, 15), (int(x), 14)], (255, 255, 255))
+    i.px([(7, 21), (12, 22), (19, 22), (24, 21)], trim[5])
 
 
 def orc(i, metal=GOLD, gem=CLOTH_B, pearl=CLOTH_W):
@@ -362,24 +321,30 @@ def orc(i, metal=GOLD, gem=CLOTH_B, pearl=CLOTH_W):
 
 
 def sct(i, face=CLOTH_B, rim=STEEL, mark=GOLD):
-    out = [(16, 2), (28, 5), (28, 16), (24, 24), (16, 30.5), (8, 24), (4, 16), (4, 5)]
-    i.poly(out, rim)
-    i.poly([(16 + (x - 16) * 0.76, 15 + (y - 15) * 0.78) for x, y in out], face)
-    i.poly([(14.6, 6), (17.4, 6), (17.4, 26), (16, 27), (14.6, 26)], mark)
-    i.poly([(8, 11.5), (24, 11.5), (24, 14.5), (8, 14.5)], mark)
-    i.oval(16, 13, 3, 3, mark)
-    i.px([(6, 6), (7, 6), (6, 7), (25, 6), (25, 17), (7, 17)], rim[5])
+    out = [(16, 1.6), (21, 4), (28, 5), (28.4, 13), (26, 21), (21, 27), (16, 30.6), (11, 27), (6, 21), (3.6, 13), (4, 5), (11, 4)]
+    i.poly(out, rim, depth=2)
+    i.poly([(16 + (x - 16) * 0.78, 15.6 + (y - 15.6) * 0.8) for x, y in out], face, depth=5)
+    inner = [(16 + (x - 16) * 0.74, 15.6 + (y - 15.6) * 0.76) for x, y in out]
+    i.poly([p for p in inner if p[0] >= 15.9] , face, flat=True, lift=-0.12, line=False)
+    i.poly([(14.4, 6), (17.6, 6), (17.2, 25), (16, 27), (14.8, 25)], mark)
+    i.poly([(8, 11.6), (24, 11.6), (23.6, 14.8), (8.4, 14.8)], mark)
+    i.oval(16, 13.2, 3.6, 3.6, mark)
+    i.oval(16, 13.2, 1.8, 1.8, face)
+    i.px([(6, 6), (7, 6), (6, 7), (25, 6), (25, 16), (7, 17)], rim[5])
 
 
 def gua(i, skin=LEATHER, cuff=CLOTH_R, metal=BRASS):
-    i.poly([(9, 21), (23, 21), (25, 30), (7, 30)], cuff)
-    i.path([(8, 22), (24, 22)], 2.2, metal)
-    for x, y in ((9.6, 6), (13.6, 3.4), (17.6, 3), (21.6, 5.4)):
-        i.path([(x, y), (x + 0.4, 14)], 3.6, skin)
-    i.path([(26.6, 12), (23, 18)], 4, skin)
-    i.poly([(8, 11), (23.5, 11), (24, 21), (9, 21)], skin)
-    i.poly([(12, 13), (20, 13), (18.5, 18.5), (13.5, 18.5)], metal)
-    i.px([(13, 14), (14, 14)], metal[5])
+    for pts, w in (([(12, 15), (9.4, 8.6), (8.4, 4.4)], 4), ([(15.4, 14), (14.4, 7), (14.2, 2.6)], 4.2), ([(18.8, 14), (19.6, 7), (20.2, 3)], 4.2), ([(22, 15), (24, 9.6), (25.4, 6)], 3.8)):
+        i.stroke(pts, [w, w, w * 0.8], skin)
+        x, y = pts[1]
+        i.stroke([(x - 1.4, y + 1), (x + 1.4, y + 1)], 1.4, metal, line=False)
+    i.blob([(9.6, 13), (16, 11.4), (24, 13.6), (24, 19), (22, 23.4), (10.6, 23.4), (8.6, 18)], skin, depth=4)
+    i.stroke([(10, 21.4), (5.6, 18.4), (3.4, 13.6)], [5, 4.4, 3.2], skin)
+    i.blob([(12.4, 14.4), (17, 13.4), (21.4, 15), (20.6, 19.4), (16.6, 21.2), (12.8, 19)], metal, depth=3)
+    i.oval(16.8, 17, 2, 2, cuff)
+    i.blob([(8.6, 23.4), (16.4, 24.8), (24, 23.4), (27, 30), (16.4, 31), (5.6, 30)], cuff, folds=(0.1, 5, 0.1))
+    i.stroke([(8.8, 23.6), (16.4, 25), (24, 23.6)], 2.4, metal)
+    i.px([(16, 16), (13, 15)], (255, 255, 255))
 
 
 def col(i, metal=GOLD, gem=CLOTH_R, bead=CLOTH_W):
@@ -414,19 +379,18 @@ def l_notte(i):
     fac(i, NIGHT, IRON, DARK)
     stars(i, [(5, 8), (8, 22), (28, 24), (4, 27), (18, 16)])
     i.px([(20, 5), (24, 8), (27, 12)], (255, 250, 200))
-    i.aura(DARK[3])
 
 
 def l_ore(i):
     clx(i, DARK, BOLT, WATER)
-    stars(i, [(3, 12), (29, 19), (3, 22), (28, 9)], BOLT[4])
-    i.aura(BOLT[3])
+    i.px([(16, 11), (15, 12), (17, 12), (16, 22), (14, 23), (18, 23)], (255, 255, 255))
+    stars(i, [(3, 12), (29, 19), (2, 22), (29, 9)], BOLT[4])
 
 
 def l_urlo(i):
     ama(i, CLOTH_R, IRON, BONE)
+    flames(i, [(7, 4), (29, 22), (5, 17)])
     i.px([(11, 9), (12, 11), (24, 17), (20, 21)], FIRE[4])
-    i.aura(FIRE[2])
 
 
 def l_mille(i):
@@ -436,7 +400,7 @@ def l_mille(i):
 
 def l_muto(i):
     tir(i, BONE, CLOTH_W, JADE)
-    i.aura(CLOTH_W[4])
+    stars(i, [(4, 8), (27, 24), (24, 28)], JADE[4])
 
 
 def l_maree(i):
@@ -444,7 +408,6 @@ def l_maree(i):
     for x, y in ((8, 12), (5, 16), (26, 23), (22, 27), (12, 6)):
         i.spark(x, y, WATER[5], 0)
         i.spark(x, y + 1, WATER[4], 0)
-    i.aura(WATER[3])
 
 
 def l_sibilla(i):
@@ -452,47 +415,45 @@ def l_sibilla(i):
     i.oval(16, 14, 6.6, 4, CLOTH_W)
     i.oval(16, 14, 3, 3.4, BOLT)
     i.oval(16, 14, 1.2, 2.6, [(10, 6, 20)] * 6, line=False)
-    i.aura(DARK[4])
 
 
 def l_voce(i):
     spf(i, CLOTH_R, IRON, GOLD)
     flames(i, [(30, 8), (31, 2), (28, 2)])
-    i.aura(FIRE[3])
 
 
 def l_specchio(i):
     sct(i, ICE, GOLD, CLOTH_W)
     i.px([(9, 9), (10, 8), (11, 7), (10, 9), (9, 10), (20, 21), (21, 20), (22, 19)], (255, 255, 255))
-    i.aura(ICE[4])
 
 
 def l_senzavolto(i):
-    i.poly([(5, 6), (10, 3), (16, 4), (22, 3), (27, 6), (27, 16), (23, 24), (16, 30), (9, 24), (5, 16)], CLOTH_W)
-    i.path([(15, 4), (18, 11), (14, 18), (17, 29)], 1.2, [(20, 14, 34)] * 6, line=False)
-    i.path([(18, 11), (23, 14)], 1, [(20, 14, 34)] * 6, line=False)
-    i.path([(5, 8), (3, 14)], 1.4, DARK)
-    i.path([(27, 8), (29, 14)], 1.4, DARK)
-    i.aura(DARK[4])
+    for q in (1, -1):
+        i.stroke([(16 - q * 9, 8), (16 - q * 13, 13), (16 - q * 12, 20), (16 - q * 14, 26)], [2.4, 2.6, 1.2], DARK)
+    i.blob([(6.4, 8), (11, 3.6), (16, 2.8), (21, 3.6), (25.6, 8), (26, 15), (23, 23), (16, 30), (9, 23), (6, 15)], CLOTH_W, depth=5)
+    ink = [(26, 14, 40)] * 6
+    i.path([(15, 3.4), (18, 10), (13.6, 16), (17.4, 22), (15.6, 28.6)], 1.2, ink, line=False)
+    i.path([(18, 10), (22.6, 13), (24.6, 12)], 1, ink, line=False)
+    i.path([(13.6, 16), (9.4, 17.6)], 1, ink, line=False)
+    stars(i, [(3, 5), (28, 4), (29, 20)], DARK[4])
 
 
 def l_eclissi(i):
     tia(i, HOLY, DARK, BOLT)
-    i.oval(16, 9, 5, 5, BOLT)
-    i.oval(17.4, 9, 4.2, 4.2, NIGHT, lift=-0.2)
-    i.aura(BOLT[4])
+    i.oval(16, 6.6, 5.4, 5.4, BOLT)
+    i.oval(17.2, 6.6, 4.2, 4.2, NIGHT, lift=-0.2)
+    stars(i, [(4, 8), (28, 7), (24, 3)], BOLT[4])
 
 
 def l_fermo(i):
     csc(i, WIND, CLOTH_W, HOLY)
-    i.aura(WIND[4])
+    stars(i, [(3, 4), (28, 26), (29, 3)], WIND[4])
 
 
 def l_artefice(i):
     emt(i, BRASS, IRON, FIRE)
     i.path([(24, 7), (28, 2)], 1.6, STEEL)
     i.oval(28.4, 2.6, 1.8, 1.8, CLOTH_R)
-    i.aura(FIRE[4])
 
 
 def l_stelle(i):
@@ -500,20 +461,18 @@ def l_stelle(i):
     for x, y in ((10, 6), (14, 4), (18, 3), (22, 6), (26, 13)):
         i.px([(x, y)], (255, 255, 230))
     stars(i, [(5, 5), (28, 6), (4, 17), (29, 24)])
-    i.aura(HOLY[3])
 
 
 def l_sirena(i):
     orc(i, CLOTH_W, WATER, ROSE)
     i.path([(24, 6), (27, 10), (24, 14)], 1.6, WATER)
     i.path([(8, 6), (5, 10), (8, 14)], 1.6, WATER)
-    i.aura(WATER[4])
 
 
 def l_lento(i):
     col(i, IRON, BOLT, BOLT)
+    stars(i, [(16, 7), (4, 24), (27, 26)], BOLT[4])
     i.path([(12, 5), (17, 9), (14, 11), (19, 16)], 1.5, BOLT)
-    i.aura(BOLT[3])
 
 
 LEGENDS = {"notte": l_notte, "ore": l_ore, "urlo": l_urlo, "mille": l_mille, "muto": l_muto, "maree": l_maree, "sibilla": l_sibilla,
@@ -556,10 +515,8 @@ def rework(code):
                 ramp = main if r == 0 else other
                 i.a[y, x] = ramp[max(0, min(5, int(l * 6)))]
             i.m[y, x] = 1
-    i.aura(aura)
     stars(i, pts, aura)
     out = np.asarray(i.image()).copy()
-    # L'icona di partenza ha già il suo contorno: qui serve solo l'aura.
     return Image.fromarray(out, "RGBA")
 
 
@@ -588,79 +545,134 @@ def cut(kind, n=0):
 def gem(code, purity):
     ramp, kind = GEMS[code]
     i = Icon()
-    if purity == 1:  # scheggia grezza
-        for cx, cy, w, h, t in ((12, 18, 5, 9, -0.25), (19, 19, 4.4, 7, 0.3), (15.5, 23, 4, 4.6, 0.05)):
-            i.poly([(cx + t * h - w * 0.2, cy - h), (cx + w * 0.7, cy - h * 0.3), (cx + w * 0.8, cy + h * 0.55), (cx, cy + h * 0.75), (cx - w * 0.8, cy + h * 0.4), (cx - w * 0.5, cy - h * 0.4)],
-                   ramp, lift=-0.08)
-        i.px([(11, 13), (18, 15)], ramp[5])
+    if purity == 1:  # schegge grezze sulla loro roccia
+        i.blob([(5, 26), (9, 22.6), (16, 23.4), (23, 22.6), (27, 26), (22, 29), (10, 29)], brush.STONE, grain=0.12)
+        for base, tip, w in (((20.6, 25), (25, 13.6), 2.8), ((10.6, 25), (7, 15), 2.6), ((15.6, 26), (15, 7.6), 3.8)):
+            shard(i, base, tip, w, ramp)
+        i.px([(14, 13), (13, 15)], (255, 255, 255))
         return i.image()
-    r = (0, 0, 8.2, 9.6, 11.0, 12.4)[purity]
+    r = (0, 0, 8.4, 9.8, 11.2, 12.0)[purity]
     cx, cy = 16, 16
     out = [(cx + x * r, cy + y * r) for x, y in cut(kind)]
-    inn = [(cx + x * r * 0.52, cy + y * r * 0.52) for x, y in cut(kind)]
+    inn = [(cx + x * r * 0.56, cy + y * r * 0.54 - 0.3) for x, y in cut(kind)]
+    if kind == "brill":  # brillante di profilo: corona e padiglione
+        inn = [(cx - 0.34 * r, cy - 0.72 * r), (cx + 0.34 * r, cy - 0.72 * r), (cx + 0.5 * r, cy - 0.2 * r), (cx, cy + 0.98 * r), (cx - 0.5 * r, cy - 0.2 * r)]
     n = len(out)
+    if purity == 5:  # castone d'oro agli angoli
+        for a in (45, 135, 225, 315):
+            q = {"step": 1.1, "round": 1.0, "oval": 0.98}.get(kind, 0.88)
+            x, y = cx + r * q * math.cos(math.radians(a)), cy + r * q * math.sin(math.radians(a))
+            i.oval(x, y, 3.2, 3.2, GOLD)
     i.poly(out, ramp, flat=True)
     for k in range(n):
         a, b, c, d = out[k], out[(k + 1) % n], inn[(k + 1) % n], inn[k]
-        mx, my = (a[0] + b[0]) / 2 - cx, (a[1] + b[1]) / 2 - cy
-        l = (-0.6 * mx - 0.7 * my) / r
-        i.poly([a, b, c, d], ramp, flat=True, lift=-0.02 + 0.44 * l + (0.06 if k % 2 else -0.04), line=False)
-    i.poly(inn, ramp, flat=True, lift=0.16, line=False)
-    i.poly([inn[0], inn[1], (cx, cy), inn[-1]], ramp, flat=True, lift=0.34, line=False)
+        mx, my = (a[0] + b[0] + c[0] + d[0]) / 4 - cx, (a[1] + b[1] + c[1] + d[1]) / 4 - cy
+        l = (-0.62 * mx - 0.72 * my) / r
+        i.poly([a, b, c, d], ramp, flat=True, lift=-0.08 + 0.68 * l + (0.08 if k % 2 else -0.05), line=False)
+    if kind == "brill":
+        top = cy - 0.2 * r
+        i.poly([inn[4], inn[2], inn[3]], ramp, flat=True, lift=0.06, line=False)
+        i.poly([inn[4], (cx, top), inn[3]], ramp, flat=True, lift=0.26, line=False)
+        i.poly([inn[0], inn[1], inn[2], inn[4]], ramp, flat=True, lift=0.32, line=False)
+        i.path([(cx - 1.0 * r, top), (cx + 1.0 * r, top)], 0.9, [ramp[1]] * 6, line=False)
+    else:
+        i.poly(inn, ramp, flat=True, lift=0.10, line=False)
+        k = n // 2
+        i.poly([inn[0], *inn[k:]], ramp, flat=True, lift=0.28, line=False)
+        # La luce entra in alto a sinistra ed esce in basso a destra.
+        i.poly([(cx + r * 0.08, cy + r * 0.44), (cx + r * 0.44, cy + r * 0.04), (cx + r * 0.36, cy + r * 0.36)], ramp, flat=True, lift=0.40, line=False)
     if code == "tig":
-        i.path([(cx - 1, cy - r * 0.8), (cx + 1, cy), (cx - 1, cy + r * 0.8)], 1.8, EARTH, line=False)
-        i.path([(cx + 1, cy - r * 0.7), (cx + 2.4, cy), (cx + 1, cy + r * 0.7)], 1, HOLY, line=False)
+        i.stroke([(cx + 0.6, cy - r * 0.92), (cx + 2, cy), (cx + 0.6, cy + r * 0.92)], [0.8, 3.4, 0.8], EARTH, line=False)
+        i.stroke([(cx - 0.6, cy - r * 0.7), (cx + 0.6, cy), (cx - 0.6, cy + r * 0.7)], [0.7, 1.4, 0.7], HOLY, line=False)
     if code == "opa":
-        for k, (dx, dy) in enumerate(((-4, -2), (2, -5), (4, 2), (-2, 4), (1, 0), (-5, 3), (5, -2))):
-            i.px([(int(cx + dx * r / 11), int(cy + dy * r / 11)), (int(cx + dx * r / 11) + 1, int(cy + dy * r / 11))], [WATER, BOLT, JADE, CLOTH_P][k % 4][4])
-    if code == "amb":
-        i.px([(17, 18), (18, 18), (17, 19), (16, 17), (19, 19)], FIRE[0])
-    x, y = int(cx - r * 0.36), int(cy - r * 0.42)
+        for k, (dx, dy) in enumerate(((-4, -1), (2, -5), (5, 2), (-2, 5), (1, 0), (-6, 3), (5, -3), (2, 6))):
+            x, y = int(cx + dx * r / 11), int(cy + dy * r / 11)
+            c = [WATER, BOLT, JADE, CLOTH_P][k % 4]
+            i.px([(x, y), (x + 1, y)], c[4])
+            i.px([(x, y + 1)], c[3])
+    if code == "amb":  # l'insetto nella resina
+        i.px([(16, 17), (17, 17), (17, 18), (18, 18), (18, 19)], (70, 24, 12))
+        i.px([(15, 18), (16, 19), (19, 17), (18, 16)], (120, 44, 14))
+    x, y = int(cx - r * 0.40), int(cy - r * 0.44)
     i.px([(x, y), (x + 1, y), (x, y + 1)], (255, 255, 255))
     if purity >= 4:
-        i.spark(cx + int(r * 0.8), cy - int(r * 0.8), (255, 255, 255), 1)
+        i.spark(cx + int(r * 0.95), cy - int(r * 0.95), (255, 255, 255), 1)
     if purity == 5:
-        i.spark(cx - int(r * 0.9), cy + int(r * 0.75), ramp[5], 1)
-        i.aura(ramp[4])
+        i.spark(cx - int(r * 1.05), cy + int(r * 1.0), ramp[5], 1)
+        i.spark(cx - int(r * 1.1), cy - int(r * 0.9), ramp[4], 0)
+        i.spark(cx + int(r * 1.05), cy + int(r * 0.8), ramp[4], 0)
     return i.image()
 
 
 # ------------------------------------------------------------------ materiali
 
 
+def swirl(cx, cy, r, turns=1.6, a0=0.0, n=26):
+    """Punti di una spirale che si chiude verso il centro."""
+    return [(cx + r * (1 - t) * math.cos(a0 + t * turns * 2 * math.pi), cy + r * (1 - t) * math.sin(a0 + t * turns * 2 * math.pi)) for t in (j / n for j in range(n))]
+
+
 def essence(kind):
-    ramp = {"fire": FIRE, "ice": ICE, "thunder": BOLT, "holy": HOLY, "water": WATER, "earth": EARTH, "wind": WIND, "dark": DARK}[kind]
+    """Un frammento vivo di ogni elemento, ciascuno con la sua sagoma."""
     i = Icon()
-    i.oval(16, 17, 10, 10, [ramp[0], ramp[1], ramp[1], ramp[2], ramp[2], ramp[3]])
     if kind == "fire":
-        i.poly([(16, 5), (20, 11), (22, 17), (20, 23), (16, 25), (12, 23), (10, 17), (13, 14), (14, 10)], ramp, line=False)
-        i.poly([(16, 14), (19, 19), (16, 24), (13, 19)], ramp, lift=0.35, line=False)
+        i.blob([(16, 2), (18.4, 8), (23, 9), (23, 6), (27, 13), (27.4, 20), (24, 27), (16, 30), (8, 27), (4.6, 20), (6, 13), (9.6, 9), (10, 13), (13, 10)], FIRE[:4] + [FIRE[3], FIRE[3]], lift=-0.12)
+        i.blob([(17, 9), (19, 14), (23.4, 16), (23, 23), (16, 28), (9, 23.6), (9, 17), (12, 18), (14.6, 14)], [FIRE[2], FIRE[3], FIRE[3], FIRE[4], FIRE[4], FIRE[4]], line=False)
+        i.blob([(16.4, 16), (18.6, 20), (20, 23.4), (16, 27), (12.4, 24), (13.6, 20.4)], [FIRE[4], FIRE[4], FIRE[5], FIRE[5], (255, 255, 255), (255, 255, 255)], line=False)
+        flames(i, [(4, 8), (28, 6), (12, 3)])
     elif kind == "ice":
-        for a in range(0, 180, 60):
-            c, s = math.cos(math.radians(a + 90)), math.sin(math.radians(a + 90))
-            i.path([(16 - 8 * c, 17 - 8 * s), (16 + 8 * c, 17 + 8 * s)], 1.5, ramp, lift=0.3, line=False)
-        i.px([(13, 11), (19, 11), (13, 23), (19, 23), (9, 17), (23, 17)], ramp[5])
+        for base, tip, w in (((20, 25), (28, 14), 2.8), ((12, 25), (4, 15), 2.8), ((19, 26), (22.6, 6.6), 3.2), ((13, 26), (9.4, 8), 3.2), ((16, 28), (16, 1.6), 4.2)):
+            shard(i, base, tip, w, ICE)
+        i.blob([(6, 27), (10, 24.4), (16, 25.6), (22, 24.4), (26, 27), (21, 30), (11, 30)], CLOTH_W)
+        stars(i, [(4, 5), (28, 7)], ICE[5])
     elif kind == "thunder":
-        i.poly([(18, 7), (10, 18), (15, 18), (13, 27), (22, 15), (17, 15), (20, 8)], ramp, lift=0.3, line=False)
+        i.oval(16, 16.4, 11.6, 11.6, NIGHT, lift=-0.1)
+        i.stroke([(6.6, 20), (10, 24.6), (16, 26.6)], [0.8, 1.6, 0.6], [NIGHT[4]] * 6, line=False)
+        i.poly([(20.4, 1), (8, 17.4), (14.6, 17.4), (10.4, 31), (25, 12.6), (17.6, 12.6)], BOLT, depth=2.4)
+        i.poly([(19.4, 3.4), (10.4, 16), (13, 16)], [BOLT[5]] * 6, line=False)
+        for pts in ([(3, 9), (5.6, 10.6), (5, 13)], [(29, 23), (26.8, 21.4), (27.4, 19)], [(25, 3), (26, 6), (28.4, 6.4)]):
+            for q in pts:
+                i.spark(round(q[0]), round(q[1]), BOLT[4], 0)
     elif kind == "holy":
-        i.poly([(16, 6), (18, 15), (27, 17), (18, 19), (16, 28), (14, 19), (5, 17), (14, 15)], ramp, lift=0.3, line=False)
+        i.ring(16, 16, 12.6, 12.6, 2, GOLD)
+        i.poly(turn(star_pts(4, 11, 3.4, -45), 16, 16), GOLD, depth=2)
+        i.poly(turn(star_pts(4, 15.4, 3.8), 16, 16), HOLY, depth=2.4)
+        for a in range(4):  # mezze facce in ombra: la stella è sfaccettata
+            i.poly(turn([(0, 0), (0, -14.6), (3, -3)], 16, 16, 1, a * math.pi / 2), HOLY, flat=True, lift=-0.14, line=False)
+        i.oval(16, 16, 3.4, 3.4, [HOLY[4], HOLY[5], HOLY[5], HOLY[5], HOLY[5], HOLY[5]], line=False)
+        stars(i, [(4, 4), (28, 4), (4, 28), (28, 28)], HOLY[4])
     elif kind == "water":
-        i.poly([(16, 7), (21, 15), (22, 20), (19, 25), (16, 26), (13, 25), (10, 20), (11, 15)], ramp, lift=0.12, line=False)
-        i.px([(13, 18), (13, 19), (14, 20), (14, 16)], ramp[5])
+        i.blob([(16, 1.6), (20, 8.6), (25, 15), (26, 21), (22.6, 27), (16, 29.6), (9.4, 27), (6, 21), (7, 15), (12, 8.6)], WATER, depth=6)
+        i.blob([(7.6, 19), (12, 16.6), (16, 19), (20.4, 21), (24.8, 18.6), (24, 24), (20.6, 27), (16, 28.2), (11, 26.6), (8, 23)], [WATER[1], WATER[1], WATER[2], WATER[2], WATER[3], WATER[3]], line=False)
+        i.stroke([(7.8, 18.6), (12, 16.6), (16, 19), (20.4, 21), (24.6, 18.6)], 1.1, [WATER[4]] * 6, line=False)
+        i.stroke([(11.6, 12), (9.8, 15)], 1.8, [(255, 255, 255)] * 6, line=False)
+        i.px([(13, 9), (12, 23), (18, 25), (20, 24)], WATER[5])
+        for x, y in ((4, 10), (28, 8), (28, 26)):
+            i.spark(x, y, WATER[5], 0)
+            i.spark(x, y + 1, WATER[4], 0)
     elif kind == "earth":
-        i.poly([(9, 22), (11, 14), (16, 9), (20, 13), (23, 22), (16, 25)], ramp, grain=0.25, lift=0.12, line=False)
-        i.path([(15, 12), (16, 17), (13, 21)], 1, [ramp[0]] * 6, line=False)
+        i.blob([(4, 25), (6, 17), (11, 11.6), (18, 11), (25, 15), (28.4, 23), (25, 28.6), (15, 30), (7, 28.6)], EARTH, grain=0.06, depth=6)
+        i.path([(9, 17), (13, 21), (12, 26)], 1, [EARTH[0]] * 6, line=False)
+        i.path([(13, 21), (18, 23), (21, 28)], 1, [EARTH[0]] * 6, line=False)
+        for base, tip, w in (((21, 16), (26.6, 6), 2.6), ((12, 15), (8, 6), 2.4), ((16.6, 17), (17, 1.8), 3.6)):
+            shard(i, base, tip, w, JADE)
+        i.blob([(8, 15), (13, 14), (18, 15.6), (24, 15), (22, 18), (15, 18.6), (10, 17.6)], CLOTH_G)
+        stars(i, [(4, 10), (28, 14)], JADE[4])
     elif kind == "wind":
-        i.path([(8, 14), (14, 12), (20, 13), (21, 10), (18, 9)], 1.7, ramp, lift=0.3, line=False)
-        i.path([(8, 18), (16, 17), (24, 18), (25, 21), (22, 22)], 1.7, ramp, lift=0.3, line=False)
-        i.path([(11, 22), (16, 21.6), (18, 24)], 1.5, ramp, lift=0.2, line=False)
+        for (cx, cy, r, turns, a0), w in (((16, 15.6, 13.6, 1.35, 2.7), [0.8, 3.4, 3.8, 2]), ((16, 17, 13, 0.62, 5.6), [0.6, 2.6, 3, 1])):
+            i.stroke(swirl(cx, cy, r, turns, a0)[: 22 if turns > 1 else 14], w, WIND, smooth=False)
+        i.oval(16, 16, 2.6, 2.6, [WIND[4], WIND[5], WIND[5], WIND[5], WIND[5], WIND[5]], line=False)
+        i.blob([(24, 24), (28, 23), (29.6, 26.6), (26, 28)], CLOTH_G)
+        stars(i, [(5, 4), (28, 6), (3, 26)], WIND[4])
     else:
-        i.oval(16, 17, 6, 6, [ramp[4], ramp[3], ramp[3], ramp[4], ramp[5], ramp[5]], line=False)
-        i.oval(18.6, 15.4, 5, 5, [ramp[0]] * 6, line=False)
-        i.px([(20, 21), (11, 11)], ramp[5])
-    i.aura(ramp[3])
-    for x, y in ((6, 6), (26, 7), (27, 27)):
-        i.spark(x, y, ramp[4], 0)
+        for pts, w in (([(9, 14), (6, 9), (8, 3.4)], [6, 4, 0.6]), ([(16, 10), (14, 5), (17, 1)], [6, 4, 0.6]), ([(23, 14), (26.4, 9), (24.6, 4)], [6, 4, 0.6]), ([(6, 19), (3, 17), (2, 13)], [4, 2.6, 0.6]), ([(26, 20), (29.4, 18), (30, 14)], [4, 2.6, 0.6])):
+            i.stroke(pts, w, DARK, lift=0.05)
+        i.oval(16, 19, 11, 11, [DARK[0], DARK[0], DARK[1], DARK[1], DARK[2], DARK[3]])
+        i.stroke(swirl(16, 19, 9, 1.5, 3.6)[:22], [0.8, 2.4, 2, 0.8], DARK, smooth=False, lift=0.12, line=False)
+        i.oval(16.4, 19.2, 3, 3, [(4, 2, 10)] * 6, line=False)
+        i.px([(16, 18), (17, 19)], (255, 255, 255))
+        i.px([(8, 14), (9, 12), (10, 11)], DARK[5])
+        stars(i, [(3, 28), (29, 27)], DARK[4])
     return i.image()
 
 
@@ -673,42 +685,44 @@ def material(key):
         for p in ([(11, 24), (14, 18), (12, 14)], [(14, 18), (20, 17), (24, 20)], [(20, 17), (18, 11)], [(18, 26), (20, 17)]):
             i.path(p, 1.6, FIRE, lift=0.25, line=False)
         flames(i, [(12, 5), (18, 3), (24, 6), (6, 10)])
-        i.aura(FIRE[3])
     elif key == "moon_tear":
         i.poly([(16, 4), (22, 14), (24, 20), (21, 26), (16, 28), (11, 26), (8, 20), (10, 14)], ICE, lift=0.08)
         i.oval(16, 20, 4.6, 4.6, CLOTH_W)
         i.oval(18, 18.8, 3.8, 3.8, ICE, lift=-0.1, line=False)
         i.px([(12, 16), (13, 14), (12, 17), (14, 12)], (255, 255, 255))
-        i.aura(ICE[4])
         stars(i, [(5, 7), (27, 9), (26, 26)], ICE[5])
     elif key == "dragon_heart":
-        i.poly([(16, 28), (6, 18), (5, 11), (9, 7), (14, 8), (16, 11), (18, 8), (23, 7), (27, 11), (26, 18)], CLOTH_R)
-        for y in (13, 17, 21):
-            for x in range(9 + (y % 2) * 2, 24, 4):
-                i.path([(x - 1.6, y), (x, y + 1.6), (x + 1.6, y)], 0.9, [CLOTH_R[0]] * 6, line=False)
+        i.poly([(16, 28), (6, 18), (5, 11), (9, 7), (14, 8), (16, 11), (18, 8), (23, 7), (27, 11), (26, 18)], CLOTH_R, depth=6)
+        for r, y in enumerate((12, 15.4, 18.8, 22.2)):
+            for x in range(8 + (r % 2) * 2, 26, 4):
+                if abs(x - 16) < 10.6 - r * 2.2:
+                    i.stroke([(x - 1.9, y - 0.8), (x, y + 1.4), (x + 1.9, y - 0.8)], 0.9, [CLOTH_R[1]] * 6, line=False)
+                    i.px([(x, int(y) - 1)], CLOTH_R[4] if x < 16 else CLOTH_R[3])
         i.path([(18, 8), (20, 4), (24, 3)], 2, FIRE)
         i.path([(14, 8), (12, 4)], 2, FIRE)
         i.px([(9, 10), (8, 11), (9, 11), (8, 12)], (255, 220, 200))
-        i.aura(FIRE[2])
     elif key == "star_dust":
-        i.poly([(5, 27), (9, 20), (14, 17), (20, 18), (26, 23), (28, 27), (16, 29.5)], BOLT, grain=0.45)
-        i.px([(12, 22), (18, 21), (21, 25), (9, 26), (15, 26)], (255, 255, 255))
-        for x, y, r in ((9, 9, 1), (18, 6, 2), (25, 12, 1), (14, 13, 0), (22, 3, 0), (5, 15, 0)):
+        i.blob([(3, 27), (7, 23.6), (11, 19), (16, 17.4), (21, 19.6), (26, 24), (29, 27.4), (22, 30), (9, 30)], GOLD, grain=0.22, depth=5, lift=0.05)
+        i.px([(12, 22), (18, 21), (22, 25), (8, 26), (15, 26), (19, 28), (25, 27)], (255, 255, 255))
+        i.px([(14, 23), (10, 24), (20, 23), (17, 25), (12, 28), (23, 28)], HOLY[4])
+        i.poly(turn(star_pts(5, 7.6, 3.2), 16.6, 9.4), BOLT, depth=2.2)
+        i.px([(15, 7), (15, 8), (14, 8)], (255, 255, 255))
+        for x, y, r in ((6, 9, 1), (27, 11, 1), (24, 3, 0), (8, 16, 0), (4, 19, 0), (27, 18, 0)):
             i.spark(x, y, HOLY[5] if r else BOLT[4], r)
     elif key == "legend_shard":
-        i.poly([(10, 27), (7, 15), (15, 3), (21, 9), (19, 17), (24, 22), (17, 29)], GOLD, lift=0.05)
-        i.path([(15, 4), (14, 16), (17, 28)], 1, [GOLD[5]] * 6, line=False)
-        i.path([(14, 16), (20, 15)], 1, [GOLD[1]] * 6, line=False)
-        i.aura(GOLD[4])
-        stars(i, [(25, 7), (5, 8), (27, 27)], GOLD[5])
+        shard(i, (22, 27), (27, 13), 3, GOLD)
+        shard(i, (10, 27), (5, 15), 2.8, GOLD)
+        shard(i, (16, 29), (16.6, 1.6), 5.4, GOLD)
+        i.path([(13.4, 14), (18, 18), (15.4, 23)], 1, [GOLD[1]] * 6, line=False)
+        i.px([(14, 9), (14, 10), (13, 12)], (255, 255, 255))
+        stars(i, [(26, 5), (5, 6), (28, 27)], GOLD[5])
     elif key == "myth_shard":
-        i.poly([(16, 2), (22, 12), (20, 24), (16, 30), (11, 23), (10, 11)], CLOTH_R, lift=0.05)
-        i.poly([(16, 2), (18, 13), (16, 30), (11, 23), (10, 11)], ROSE, lift=0.05, line=False)
-        i.poly([(6, 12), (9, 17), (7, 24), (4, 18)], CLOTH_R)
-        i.poly([(26, 9), (28, 15), (25, 21), (23, 15)], ROSE)
-        i.px([(14, 9), (13, 11), (13, 12)], (255, 255, 255))
-        i.aura(CLOTH_R[4])
-        stars(i, [(4, 6), (28, 26)], ROSE[5])
+        shard(i, (22, 26), (28.4, 10), 3.4, ROSE)
+        shard(i, (10, 26), (3.6, 11), 3.4, ROSE)
+        shard(i, (16, 30), (16, 1), 5.6, CLOTH_R)
+        i.poly([(16, 12), (18.4, 16), (16, 20), (13.6, 16)], ROSE, lift=0.2)
+        i.px([(14, 8), (14, 9), (13, 11), (15, 15)], (255, 255, 255))
+        stars(i, [(6, 4), (27, 4), (4, 28), (28, 28)], ROSE[5])
     return i.image()
 
 
@@ -716,12 +730,16 @@ def material(key):
 
 
 def flask(liquid, neck=BRASS):
+    glass = [ICE[1], ICE[2], ICE[3], ICE[4], ICE[5], ICE[5]]
     i = Icon()
-    i.poly([(13, 5), (19, 5), (19, 12), (13, 12)], ICE, lift=0.05)
-    i.oval(16, 20, 9.4, 9, ICE)
-    i.part(i.mask(lambda d: d.chord([(16 - 8) * S, (20 - 7.6) * S, (16 + 8) * S, (20 + 7.6) * S], -12, 192, fill=255)), liquid, ball=(16, 20, 8, 7.6), line=False)
-    i.poly([(12, 3), (20, 3), (20, 6.4), (12, 6.4)], neck)
-    i.px([(10, 16), (10, 17), (11, 15), (11, 18)], (255, 255, 255))
+    i.poly([(12.8, 6), (19.2, 6), (19.2, 13), (12.8, 13)], glass)
+    i.oval(16, 20, 10.2, 9.6, glass)
+    i.oval(16, 20.4, 8.2, 7.6, liquid, line=False)
+    i.stroke([(8.4, 17.4), (12, 16.2), (16, 17.4), (20, 16.2), (23.6, 17.4)], 1.2, [liquid[4]] * 6, line=False)
+    i.poly([(11.4, 2.4), (20.6, 2.4), (20, 6.6), (12, 6.6)], neck)
+    i.stroke([(12, 9.4), (20, 9.4)], 1.7, neck)
+    i.px([(10, 15), (9, 16), (9, 17), (10, 16), (11, 13), (14, 11)], (255, 255, 255))
+    i.px([(21, 24), (20, 25)], liquid[5])
     return i
 
 
@@ -741,29 +759,31 @@ def consumable(code):
         i.oval(16, 17, 10.6, 10.6, NIGHT)
         i.poly([(18, 7), (10, 18), (15, 18), (13, 28), (22, 15), (17, 15), (20, 8)], BOLT, lift=0.2)
         i.px([(9, 12), (10, 11), (11, 10)], (255, 255, 255))
-        i.aura(BOLT[4])
         for x, y in ((4, 5), (28, 8), (27, 28)):
             i.spark(x, y, BOLT[5], 1)
         return i.image()
     if code == "ombra":
         i = flask(DARK, IRON)
-        i.oval(16, 21, 3, 2, ROSE, line=False)
-        i.px([(16, 20), (16, 21), (16, 22)], (10, 4, 20))
-        i.aura(DARK[3])
+        i.blob([(10.6, 21.4), (16, 18.4), (21.4, 21.4), (16, 24.4)], ROSE)
+        i.px([(16, 20), (16, 21), (16, 22), (15, 21)], (10, 4, 20))
+        stars(i, [(4, 8), (28, 11), (5, 27)], DARK[4])
         return i.image()
     if code == "fumo":
         i = Icon()
-        i.poly([(9, 14), (23, 14), (25, 28), (7, 28)], EARTH)
-        i.poly([(11, 11), (21, 11), (21, 15), (11, 15)], IRON)
-        for x, y, r in ((12, 8, 4), (18, 6, 4.6), (23, 9, 3.4), (8, 5, 2.8)):
-            i.oval(x, y, r, r * 0.8, CLOTH_W)
-        i.path([(8, 21), (24, 21)], 1.8, LEATHER)
+        for x, y, r in ((22.4, 9.6, 4.6), (9, 9, 4.4), (16, 6.4, 5.4), (25.6, 14.6, 3), (5.6, 14, 2.8)):
+            i.oval(x, y, r, r * 0.86, CLOTH_W)
+        i.oval(16, 21.6, 9.4, 8.6, IRON)
+        i.poly([(12, 11.6), (20, 11.6), (20.6, 15), (11.4, 15)], BRASS)
+        i.stroke([(6.8, 22), (12, 24.4), (20, 24.4), (25.2, 22)], 2.4, CLOTH_R)
+        i.blob([(14, 22.6), (18, 22.6), (18, 26.4), (14, 26.4)], BRASS)
+        i.px([(10, 17), (11, 16), (10, 18), (9, 19)], IRON[5])
+        i.px([(14, 5), (13, 6), (8, 7)], (255, 255, 255))
         return i.image()
     if code == "benedetta":
         i = flask(HOLY, GOLD)
-        i.path([(16, 16), (16, 25)], 1.9, GOLD)
-        i.path([(12.6, 19), (19.4, 19)], 1.9, GOLD)
-        i.aura(HOLY[4])
+        i.path([(16, 15.6), (16, 26)], 2.6, GOLD)
+        i.path([(12, 19.4), (20, 19.4)], 2.6, GOLD)
+        stars(i, [(5, 6), (27, 8), (28, 27)], HOLY[5])
         return i.image()
     if code == "siero":
         i = Icon()
@@ -774,7 +794,6 @@ def consumable(code):
         i.path([(4, 28), (8, 24)], 2.4, BRASS)
         i.path([(2.6, 25.4), (6.6, 29.4)], 2.2, BRASS)
         i.px([(9, 19), (11, 17), (13, 15)], (255, 255, 255))
-        i.aura(CLOTH_R[3])
         return i.image()
     if code == "sabbia":
         i = Icon()
@@ -798,46 +817,234 @@ def consumable(code):
     return i.image()
 
 
-# Rune 9x9 delle pergamene: a = scuro, b = pieno, c = chiaro.
-RUNES = {
-    "torrente": (WATER, ["...b.....", "..bcb....", ".bb.bb...", "....b...b", "..bbcb.bb", ".b...bbb.", ".........", "bbbb.bbbb", "...bbb..."]),
-    "pioggia": (WATER, ["..bbbb...", ".bccccb..", "bccccccbb", "bbbbbbbbb", ".........", ".b..b..b.", "b..b..b..", "..b..b..b", ".b..b..b."]),
-    "ciclone": (WIND, ["bbbbbbbbb", ".ccccccc.", ".bbbbbbb.", "...cccc..", "..bbbbb..", "..ccc....", "...bbb...", "....c....", "....bb..."]),
-    "globo": (BOLT, ["..bbbbb..", ".b....cb.", "b...cb..b", "b..cb...b", "b.cccb..b", "b...cb..b", "b..cb...b", ".b.....b.", "..bbbbb.."]),
-    "stella": (HOLY, ["....c....", "....b....", "...bcb...", "bbbcccbbb", ".bbcccbb.", "..bcccb..", ".bbbbbbb.", ".bb...bb.", "b.......b"]),
-    "consacra": (HOLY, ["...bbb...", "..b.c.b..", ".b..c..b.", "b.ccccc.b", "b...c...b", "b...c...b", ".b..c..b.", "..b.c.b..", "...bbb..."]),
-    "velo": (NIGHT, ["..bbbbb..", ".bcccccb.", "bcccccccb", "bcc.c.ccb", "bcccccccb", "bcccccccb", "bcbccbccb", "bb.bb.bbb", "b...b...b"]),
-    "bagliore": (BOLT, ["b...b...b", ".b..b..b.", "..bbbbb..", "..bcccb..", "bbbcccbbb", "..bcccb..", "..bbbbb..", ".b..b..b.", "b...b...b"]),
-    "malia": (ROSE, [".bb...bb.", "bccb.bccb", "bcccbcccb", "bcccccccb", ".bcccccb.", "..bcccb..", "...bcb...", "....b....", "........."]),
-    "condanna": (DARK, [".bbbbbbb.", "bcccccccb", "bc.bcb.cb", "bc.bcb.cb", "bcccccccb", ".bcc.ccb.", "..bcccb..", "..b.b.b..", "..bbbbb.."]),
-    "miasma": (JADE, ["..bb.....", ".bccb.bb.", "bccccbccb", ".bccbbccb", "..bb..bb.", ".bb..bb..", "bccbbccb.", "bccbbccb.", ".bb..bb.."]),
-    "ore": (GOLD, ["bbbbbbbbb", ".b.....b.", "..bcccb..", "...bcb...", "....b....", "...b.b...", "..b.c.b..", ".bcccccb.", "bbbbbbbbb"]),
-    "frana": (EARTH, ["...bb....", "..bccb...", "..bbbb.bb", ".....bccb", ".bbb.bbbb", "bcccb....", "bcccbbbb.", ".bbbbcccb", "bbbbbbbbb"]),
-    "terremoto": (EARTH, ["b...b...b", "bb.bb.bb.", ".bbb.bb.b", "....b....", "bbbb.bbbb", "ccc...ccc", "bbbb.bbbb", "...b.b...", "....b...."]),
-    "rovi": (CLOTH_G, ["b...c...b", ".b.bcb.b.", "..bbcbb..", ".b..c..b.", "bcb.c.bcb", ".b..c..b.", "..bbcbb..", ".b.bcb.b.", "b...c...b"]),
-    "abisso": (DARK, ["..bbbbb..", ".bcccccb.", "bc..c..cb", "bcccccccb", ".bcccccb.", "b.b.b.b.b", "b.b.b.b.b", ".b..b..b.", "b...b...b"]),
+# Pergamene: cinque pose diverse e un simbolo grande e luminoso per ogni incantesimo.
+
+
+def rolled(i, a, b, w, ramp=PAPER, lift=0.0):
+    """Rotolo da `a` a `b`: cilindro con la spirale della carta in vista sul capo `b`."""
+    d = math.dist(a, b)
+    ang = math.atan2(b[1] - a[1], b[0] - a[0])
+    h = w / 2
+    i.poly(turn([(0, -h), (d, -h), (d, h), (0, h)], *a, 1, ang), ramp, depth=h, lift=lift)
+    e = [(d + 0.30 * w * math.cos(t), h * 1.12 * math.sin(t)) for t in (k * math.pi / 12 for k in range(24))]
+    i.poly(turn(e, *a, 1, ang), ramp, flat=True, lift=0.28)
+    i.poly(turn([(d + (x - d) * 0.62, y * 0.62) for x, y in e], *a, 1, ang), [ramp[1]] * 6, line=False)
+    i.poly(turn([(d + (x - d) * 0.3, y * 0.36) for x, y in e], *a, 1, ang), [ramp[4]] * 6, line=False)
+
+
+def seal(i, x, y, ramp, r=2.6):
+    i.path([(x - 0.6, y + 1), (x - 2, y + r + 2.6)], 1.7, ramp, lift=-0.1)
+    i.path([(x + 0.8, y + 1), (x + 2.2, y + r + 2.2)], 1.7, ramp, lift=-0.1)
+    i.oval(x, y, r, r, ramp)
+    i.px([(int(x) - 1, int(y) - 1)], ramp[5])
+
+
+def p_open(i, mark, ramp):
+    """Srotolata in piedi."""
+    i.blob([(6.6, 6), (16, 6.6), (25.4, 6), (24.8, 13), (26, 20), (25, 26.6), (16, 26), (7, 26.6), (6, 20), (7.2, 13)], PAPER, depth=5, lift=0.06)
+    i.path([(7, 8.8), (25, 8.8)], 1.2, [PAPER[1]] * 6, line=False)
+    mark(i, 16, 16.4, 0.92)
+    rolled(i, (4.4, 5), (27, 5), 5.4)
+    rolled(i, (27.6, 27.4), (5, 27.4), 5.6)
+    seal(i, 23, 26, ramp, 2.2)
+
+
+def p_tilt(i, mark, ramp):
+    """Arrotolata in diagonale: l'incantesimo esce dal capo."""
+    rolled(i, (4.4, 27.4), (17.4, 14.4), 9)
+    i.path([(6.4, 19.4), (12.6, 25.6)], 2.8, ramp)
+    i.blob([(10.4, 26.6), (15, 25), (17.4, 28.4), (13, 30.4)], ramp)
+    i.blob([(13, 25), (17.4, 21.6), (20, 24.4), (15.6, 27)], ramp, lift=0.08)
+    i.oval(13, 25.6, 1.8, 1.8, ramp, lift=0.15)
+    mark(i, 21, 10.6, 1.12)
+
+
+def p_hover(i, mark, ramp):
+    """Rotolo legato in basso, simbolo sospeso sopra."""
+    rolled(i, (3.6, 26), (27.4, 26), 7.4)
+    i.path([(11, 22.2), (11, 29.8)], 2.2, ramp)
+    i.path([(20.6, 22.2), (20.6, 29.8)], 2.2, ramp)
+    seal(i, 15.8, 26, ramp, 2.7)
+    mark(i, 16, 10.8, 1.22)
+
+
+def p_drape(i, mark, ramp):
+    """Mezza srotolata, di sbieco."""
+    i.blob([(5, 9), (13, 5.4), (21.4, 4), (24, 11), (26.4, 18), (28, 23), (20, 25), (11.4, 28.6), (8.4, 21), (6, 15)], PAPER, depth=5, lift=0.06)
+    mark(i, 16.4, 15.4, 0.95)
+    rolled(i, (3.6, 10.4), (21.4, 4), 5.4)
+    rolled(i, (28.4, 22.4), (9.6, 28.4), 5.4)
+    i.path([(22, 24), (25.4, 30)], 1.8, ramp)
+    i.path([(23, 24), (28.6, 28.4)], 1.8, ramp, lift=0.1)
+    i.oval(22.4, 24, 2.4, 2.4, ramp)
+
+
+def p_medal(i, mark, ramp):
+    """Arrotolata, col simbolo su un medaglione."""
+    rolled(i, (4, 9.6), (26.6, 23), 9.6)
+    i.path([(5.4, 24.6), (24.6, 6)], 2.8, ramp)
+    i.path([(24.4, 6), (28, 3), (29.4, 7)], 2, ramp)
+    i.oval(15.6, 15.8, 9, 9, GOLD)
+    i.oval(15.6, 15.8, 7.4, 7.4, [ramp[0], ramp[0], ramp[1], ramp[1], ramp[1], ramp[2]])
+    mark(i, 15.6, 15.8, 0.74)
+
+
+WHITE1 = [(255, 255, 255)] * 6
+
+
+def e_torrente(i, x, y, k):
+    i.blob(turn([(-9, 8), (-8.4, 0), (-4.6, -6.4), (2, -8), (7.6, -4.4), (8, 0), (5.4, 1), (4, -2.4), (0.4, -2.6), (-1, 1.4), (2.4, 5), (9.4, 5.6), (9, 8.6)], x, y, k), WATER, depth=4)
+    i.stroke(turn([(-6, -2.4), (-2, -6.4), (3, -6.6), (7, -2.6)], x, y, k), [0.8, 1.6, 0.8], WHITE1, line=False)
+    i.stroke(turn([(-7, 6), (-4, 2), (-3, 5.4), (3, 7)], x, y, k), 1, [WATER[4]] * 6, line=False)
+    for dx, dy in ((9, -6), (4, -11), (-9, -6)):
+        i.spark(round(x + dx * k), round(y + dy * k), WATER[5], 0)
+
+
+def e_pioggia(i, x, y, k):
+    for dx, dy in ((-6, 4), (-1.6, 5.6), (3, 4), (7, 5.4)):
+        i.stroke(turn([(dx + 1, dy - 1), (dx - 1, dy + 3.6)], x, y, k), 1.9 * k, WATER, lift=0.15)
+    for dx, dy, r in ((-5.4, -1, 4.4), (5.4, -0.6, 4.4), (0, -4, 5.8)):
+        i.oval(x + dx * k, y + dy * k, r * k, r * k * 0.92, NIGHT, lift=0.1)
+    i.poly(turn([(-6.4, 0), (6.4, 0), (6.4, 3), (-6.4, 3)], x, y, k), NIGHT, line=False, lift=-0.05)
+    i.px([(round(x - 2 * k), round(y - 7 * k)), (round(x - 7 * k), round(y - 3 * k))], NIGHT[5])
+
+
+def e_ciclone(i, x, y, k):
+    for dy, w, dx in ((7.6, 1.8, 1.4), (4.6, 3.2, -0.8), (1, 5, 0.8), (-3, 7, -0.6), (-7, 9, 0.4)):
+        i.oval(x + dx * k, y + dy * k, w * k, 2.5 * k, WIND)
+        i.stroke(turn([(dx - w * 0.6, dy - 0.6), (dx, dy - 1.2), (dx + w * 0.4, dy - 0.9)], x, y, k), 0.9, [WIND[5]] * 6, line=False)
+    i.oval(x + 0.4 * k, y - 7.2 * k, 6.4 * k, 1.2 * k, [WIND[0]] * 6, line=False)
+
+
+def e_globo(i, x, y, k):
+    i.oval(x, y, 8.6 * k, 8.6 * k, NIGHT)
+    i.poly(turn([(2.4, -8), (-5, 1), (-0.6, 1), (-2.6, 8.4), (5.4, -1.8), (1, -1.8)], x, y, k), BOLT, lift=0.1)
+    i.px([(round(x - 5 * k), round(y - 4 * k)), (round(x - 4 * k), round(y - 5 * k))], (255, 255, 255))
+    for dx, dy in ((10, -5), (-10, 4), (8, 8), (-8, -8)):
+        i.spark(round(x + dx * k), round(y + dy * k), BOLT[4], 0)
+
+
+def e_stella(i, x, y, k):
+    for (ax, ay), (bx, by), r in (((1, 0), (10, -8), FIRE), ((-2, -2), (4, -10), BOLT), ((3, 3), (11, -1), BOLT)):
+        i.stroke(turn([(ax, ay), (bx, by)], x, y, k), [3.4 * k, 0.6], r)
+    i.poly(turn(star_pts(5, 8.4, 3.6, -100), x - 1.6 * k, y + 1.6 * k, k), HOLY, depth=2.4)
+    i.oval(x - 1.6 * k, y + 1.6 * k, 2 * k, 2 * k, WHITE1, line=False)
+
+
+def e_consacra(i, x, y, k):
+    for a in range(8):
+        i.path(turn([(0, -6), (0, -10.4 if a % 2 == 0 else -8.6)], x, y, k, a * math.pi / 4), 1.6 * k, GOLD)
+    i.oval(x, y, 7.4 * k, 7.4 * k, GOLD)
+    i.oval(x, y, 5.8 * k, 5.8 * k, CLOTH_B, lift=-0.08)
+    i.path(turn([(0, -4.4), (0, 4.6)], x, y, k), 2 * k, HOLY, lift=0.2)
+    i.path(turn([(-3.4, -1), (3.4, -1)], x, y, k), 2 * k, HOLY, lift=0.2, line=False)
+
+
+def e_velo(i, x, y, k):
+    i.blob(turn([(0, -9), (5.4, -6.6), (7.4, 0), (8.4, 7.4), (5, 6), (2.6, 9.4), (0, 6.4), (-3, 9.4), (-5, 6), (-8.6, 7.4), (-7.4, 0), (-5.4, -6.6)], x, y, k), CLOTH_P, depth=4, folds=(0.0, 5 * k, 0.08))
+    i.blob(turn([(0, -6), (4, -3.4), (3.6, 1.4), (0, 3), (-3.6, 1.4), (-4, -3.4)], x, y, k), [DARK[0]] * 6, line=False)
+    for d in (-2, 1.4):
+        i.px([(round(x + d * k), round(y - 1.4 * k)), (round(x + d * k), round(y - 0.4 * k))], BOLT[4])
+
+
+def e_bagliore(i, x, y, k):
+    i.poly(turn(star_pts(8, 9.4, 4.4, -67.5), x, y, k), FIRE[2:] + [FIRE[4]] * 2, depth=2)
+    i.poly(turn(star_pts(4, 11, 3), x, y, k), BOLT, depth=2)
+    i.oval(x, y, 3.6 * k, 3.6 * k, [BOLT[4], BOLT[5], BOLT[5], BOLT[5], BOLT[5], BOLT[5]], line=False)
+
+
+def heart(x, y, k):
+    return turn([(0, 8.6), (-5.6, 3.4), (-8.4, -1.6), (-7, -6), (-3.4, -7), (0, -4), (3.4, -7), (7, -6), (8.4, -1.6), (5.6, 3.4)], x, y, k)
+
+
+def e_malia(i, x, y, k):
+    i.blob(heart(x, y, k), ROSE, depth=4)
+    i.stroke(turn([(-5.6, -2), (-4, -4.6)], x, y, k), 1.6, WHITE1, line=False)
+    i.stroke(turn([(-10.6, 5.6), (-7, 4)], x, y, k), 1.7, GOLD)
+    i.stroke(turn([(5.4, -2), (11, -5)], x, y, k), 1.7, GOLD)
+    i.poly(turn([(9, -6.6), (12, -5), (9.4, -2)], x, y, k), GOLD)
+    for dx, dy in ((9, 4), (-9, -8), (7, -10)):
+        i.spark(round(x + dx * k), round(y + dy * k), ROSE[4], 0)
+
+
+def e_condanna(i, x, y, k):
+    for pts in ([(-5, -3), (-8.4, -6), (-7, -11)], [(0, -6), (-1, -9), (1.4, -12.4)], [(5, -3), (8.6, -6), (7.4, -11)]):
+        i.stroke(turn(pts, x, y, k), [5 * k, 3.4 * k, 0.6], DARK)
+    i.blob(turn([(0, -8), (6, -6), (8, 0), (5.6, 4), (4.4, 8.4), (-4.4, 8.4), (-5.6, 4), (-8, 0), (-6, -6)], x, y, k), BONE, depth=4)
+    ink = [(22, 8, 30)] * 6
+    for d in (-3.2, 3.2):
+        i.oval(x + d * k, y + 0.4 * k, 2.3 * k, 2.6 * k, ink, line=False)
+        i.px([(round(x + d * k - 0.5), round(y + 0.2 * k))], DARK[4])
+    i.px([(round(x - 0.5), round(y + 3.6 * k))], ink[0])
+    for d in (-2, 0.4, 2.8):
+        i.px([(round(x + (d - 0.6) * k), round(y + 6.6 * k)), (round(x + (d - 0.6) * k), round(y + 7.6 * k))], BONE[1])
+
+
+def e_miasma(i, x, y, k):
+    for dx, dy, r in ((-5.4, 2, 4.6), (5.6, 2.6, 4.4), (0.4, 4.6, 4.4), (-2.6, -3, 5), (4, -3.4, 4)):
+        i.oval(x + dx * k, y + dy * k, r * k, r * k * 0.9, JADE)
+    for d in (-2.6, 2.4):
+        i.oval(x + d * k, y + 0.6 * k, 1.7 * k, 1.9 * k, [JADE[0]] * 6, line=False)
+    for dx, dy, r in ((8, -8, 1.8), (-8.6, -6.4, 1.4)):
+        i.oval(x + dx * k, y + dy * k, r * k, r * k, JADE, lift=0.15)
+
+
+def e_ore(i, x, y, k):
+    i.poly(turn([(-5.4, -7), (5.4, -7), (4, -3), (1, 0), (4, 3), (5.4, 7), (-5.4, 7), (-4, 3), (-1, 0), (-4, -3)], x, y, k), ICE, lift=0.1)
+    i.poly(turn([(-3.4, -3.6), (3.4, -3.6), (0, -0.4)], x, y, k), FIRE[2:] + [FIRE[4]] * 2, line=False)
+    i.poly(turn([(-4.2, 6.4), (4.2, 6.4), (0, 2.6)], x, y, k), FIRE[2:] + [FIRE[4]] * 2, line=False)
+    for d in (-7.8, 7.8):
+        i.path(turn([(-6.6, d), (6.6, d)], x, y, k), 2.6 * k, GOLD)
+
+
+def e_frana(i, x, y, k):
+    for (dx, dy), r, a in (((4.6, -5.4), 4.2, 0.3), ((-5.4, -1.4), 5, 1.1), ((3.6, 4.4), 5.6, 0.0)):
+        i.poly(turn([(-1, -0.4), (-0.4, -1), (0.6, -0.9), (1, -0.1), (0.7, 0.8), (-0.3, 1), (-0.9, 0.6)], x + dx * k, y + dy * k, r * k, a), brush.STONE, depth=3)
+    for dx, dy in ((-9, 6), (-4, 9), (10, -1), (-1, -10)):
+        i.spark(round(x + dx * k), round(y + dy * k), SAND[4], 0)
+
+
+def e_terremoto(i, x, y, k):
+    i.poly(turn([(-10, -3), (-3, -5), (-1, -1), (-4, 3), (-1.6, 8.6), (-9, 7.6)], x, y, k), EARTH, depth=3)
+    i.poly(turn([(10, -5.4), (4, -6.6), (1.6, -2), (3, 2), (0.6, 8), (9.4, 6)], x, y, k), EARTH, depth=3, lift=-0.05)
+    i.path(turn([(1, -9.6), (0.6, -3), (-1, 2), (0, 9.6)], x, y, k), 1.9 * k, FIRE, lift=0.15)
+    i.path(turn([(-9, -3.6), (-3.4, -5.4)], x, y, k), 1.2, [CLOTH_G[3]] * 6, line=False)
+    i.path(turn([(4.4, -7), (9.6, -6)], x, y, k), 1.2, [CLOTH_G[3]] * 6, line=False)
+    flames(i, [(round(x + 4 * k), round(y - 11 * k)), (round(x - 4 * k), round(y - 9 * k))])
+
+
+def e_rovi(i, x, y, k):
+    ring = [(7.4 * math.cos(t), 7.4 * math.sin(t)) for t in (j * math.pi / 5 for j in range(11))]
+    i.path(turn(ring, x, y, k), 2.4 * k, CLOTH_G)
+    for j in range(8):
+        a = j * math.pi / 4 + 0.3
+        i.poly(turn([(7.6, -1.6), (11.4, 0.6), (7.6, 1.4)], x, y, k, a), CLOTH_G, lift=0.12)
+    i.oval(x, y, 4.6 * k, 4.6 * k, CLOTH_R)
+    i.stroke(swirl(x, y, 3.4 * k, 1.2, 3.6, 14), 0.9, [CLOTH_R[0]] * 6, smooth=False, line=False)
+    i.px([(round(x - 2 * k), round(y - 3 * k))], CLOTH_R[5])
+
+
+def e_abisso(i, x, y, k):
+    for q in (-1, 1):
+        for pts in ([(q * 3, 3), (q * 8, 5), (q * 7, 9.6), (q * 10.4, 10)], [(q * 4, -1), (q * 9, -1), (q * 10, -5.6)], [(q * 1.4, 4), (q * 3, 8), (q * 1.4, 11)]):
+            i.stroke(turn(pts, x, y, k), [3.4 * k, 2.4 * k, 0.8], DARK, lift=0.06)
+    i.oval(x, y - 1.4 * k, 7.2 * k, 6.8 * k, DARK)
+    i.blob(turn([(-5, -1.4), (0, -5), (5, -1.4), (0, 2)], x, y, k), BOLT)
+    i.path(turn([(0, -4), (0, 1)], x, y, k), 1.5, [(14, 4, 24)] * 6, line=False)
+
+
+SCROLLS = {
+    "torrente": (p_hover, e_torrente, WATER), "pioggia": (p_hover, e_pioggia, WATER), "ciclone": (p_tilt, e_ciclone, JADE), "globo": (p_medal, e_globo, CLOTH_P),
+    "stella": (p_tilt, e_stella, CLOTH_R), "consacra": (p_open, e_consacra, CLOTH_B), "velo": (p_open, e_velo, CLOTH_P), "bagliore": (p_hover, e_bagliore, FIRE),
+    "malia": (p_drape, e_malia, ROSE), "condanna": (p_tilt, e_condanna, DARK), "miasma": (p_tilt, e_miasma, JADE), "ore": (p_open, e_ore, CLOTH_B),
+    "frana": (p_hover, e_frana, SAND), "terremoto": (p_hover, e_terremoto, FIRE), "rovi": (p_medal, e_rovi, CLOTH_G), "abisso": (p_hover, e_abisso, DARK),
 }
 
 
 def scroll(code):
-    ramp, rune = RUNES[code]
+    pose, mark, ramp = SCROLLS[code]
     i = Icon()
-    i.poly([(6, 6), (26, 6), (25, 12), (26, 26), (6, 26), (7, 18)], PAPER, lift=-0.02, grain=0.06)
-    i.poly([(3, 3), (29, 3), (29, 8), (3, 8)], PAPER, lift=0.1)
-    i.poly([(3, 24), (29, 24), (29, 29), (3, 29)], PAPER, lift=0.02)
-    for x, y in ((3, 5.5), (29, 5.5), (3, 26.5), (29, 26.5)):
-        i.oval(x, y, 2, 2.4, WOOD)
-    warm = ramp in (GOLD, BOLT, HOLY, EARTH)  # sulla carta serve più contrasto
-    ink = {"b": ramp[1] if lum(ramp[2]) > 100 or warm else ramp[2], "c": ramp[2] if lum(ramp[3]) > 120 or warm else ramp[3]}
-    if warm:
-        ink["b"] = tuple(int(v * 0.8) for v in ink["b"])
-    for y, r in enumerate(rune):
-        for x, ch in enumerate(r):
-            if ch != ".":
-                i.px([(x + 12 - 1, y + 11 + 1)], ink[ch])
-    i.path([(21, 27), (23.4, 31)], 2.4, ramp)
-    i.oval(21, 26, 2.8, 2.8, ramp)
-    i.aura(ramp[4], 1, 0.75)
+    pose(i, mark, ramp)
     return i.image()
 
 
@@ -903,7 +1110,6 @@ def a_nemesi(i):
     i.poly([(16, 18), (17.6, 21), (14.4, 21)], [(20, 6, 12)] * 6, line=False)
     for x in (14, 16, 18):
         i.path([(x, 24), (x, 27.4)], 0.8, [(60, 44, 40)] * 6, line=False)
-    i.aura(CLOTH_R[3])
 
 
 TROPHIES = {"maestria": a_maestria, "reazioni": a_reazioni, "presagi": a_presagi, "collezioni": a_collezioni, "mercato": a_mercato, "nemesi": a_nemesi}
@@ -912,30 +1118,35 @@ TROPHIES = {"maestria": a_maestria, "reazioni": a_reazioni, "presagi": a_presagi
 # ------------------------------------------------------------------ tutto insieme
 
 
-def sheet():
+def draw(name):
+    """Disegna una sola icona dal suo nome nell'atlante."""
+    if name in BASES or name.startswith("legend_") and name[7:] in LEGENDS or name.startswith("trofeo_"):
+        i = Icon()
+        (BASES.get(name) or LEGENDS.get(name[7:]) or TROPHIES.get(name[7:]))(i)
+        return i.image()
+    kind, _, rest = name.partition("_")
+    if kind == "legend":
+        return rework(rest)
+    if kind == "gem":
+        return gem(rest[:-2], int(rest[-1]))
+    if kind == "mat":
+        return material(rest)
+    return scroll(rest[2:]) if rest.startswith("p_") else consumable(rest)
+
+
+def names():
+    out = [*BASES, *("legend_" + k for k in (*LEGENDS, *REWORK)), *(f"gem_{k}_{p}" for k in GEMS for p in range(1, 6))]
+    out += ["mat_" + k for k in ("ess_fire", "ess_ice", "ess_thunder", "ess_holy", "ess_water", "ess_earth", "ess_wind", "ess_dark",
+                                 "ember", "moon_tear", "dragon_heart", "star_dust", "legend_shard", "myth_shard")]
+    out += ["use_" + k for k in ("otre", "sfera", "ombra", "fumo", "benedetta", "siero", "sabbia", "rovo")]
+    return out + ["use_p_" + k for k in SCROLLS]
+
+
+def sheet(extra=()):
     """Nome -> immagine di ogni icona fatta qui."""
-    out = {}
-    for k, f in BASES.items():
-        i = Icon()
-        f(i)
-        out[k] = i.image()
-    for k, f in LEGENDS.items():
-        i = Icon()
-        f(i)
-        out["legend_" + k] = i.image()
-    for k in REWORK:
-        out["legend_" + k] = rework(k)
-    for k in GEMS:
-        for p in range(1, 6):
-            out[f"gem_{k}_{p}"] = gem(k, p)
-    for k in ("ess_fire", "ess_ice", "ess_thunder", "ess_holy", "ess_water", "ess_earth", "ess_wind", "ess_dark",
-              "ember", "moon_tear", "dragon_heart", "star_dust", "legend_shard", "myth_shard"):
-        out["mat_" + k] = material(k)
-    for k in ("otre", "sfera", "ombra", "fumo", "benedetta", "siero", "sabbia", "rovo"):
-        out["use_" + k] = consumable(k)
-    for k in RUNES:
-        out["use_p_" + k] = scroll(k)
-    return out
+    todo = [*names(), *extra]
+    with Pool(min(6, os.cpu_count() or 1)) as pool:
+        return dict(zip(todo, pool.map(draw, todo, chunksize=2)))
 
 
 def wanted():
@@ -953,15 +1164,14 @@ def main():
         print("mancano:", ", ".join(miss) if miss else "nessuna")
         sys.exit(bool(miss))
     OUT.mkdir(parents=True, exist_ok=True)
-    made = sheet()
+    made = sheet(["trofeo_" + k for k in TROPHIES])
+    trophies = {k: made.pop("trofeo_" + k) for k in TROPHIES}
     for k, im in made.items():
         im.save(OUT / f"{k}.png")
     print(f"{OUT.relative_to(ROOT)}: {len(made)} icone")
-    for k, f in TROPHIES.items():
-        i = Icon()
-        f(i)
+    for k, im in trophies.items():
         for d in (HERE / "pixellab" / "achievements", ROOT / "client" / "assets" / "achievements"):
-            i.image().save(d / f"{k}.png")
+            im.save(d / f"{k}.png")
     print(f"traguardi: {len(TROPHIES)} icone di categoria")
     import pixellab_icons
 

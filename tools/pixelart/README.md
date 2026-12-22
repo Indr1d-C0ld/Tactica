@@ -1,6 +1,6 @@
 # Pixel-art procedurale
 
-Script Python (Pillow) che generano tutta la grafica del client in `client/assets/`. La grafica è originale: niente asset di altri giochi.
+Script Python (Pillow, numpy e scipy) che generano tutta la grafica del client in `client/assets/`. La grafica è originale: niente asset di altri giochi.
 
 ```bash
 python3 tools/pixelart/build.py
@@ -23,9 +23,12 @@ godot --headless --path client --import
 | `backdrop.py` | i cinque fondali 960x540 |
 | `frames.py` | cornici, pulsanti, barre, caselle di spunta e logo in `client/assets/ui/` |
 | `pixellab_import.py` | compone i personaggi di PixelLab in `units.png` e `units_people.png` (20 classi × 5 popoli × 2 squadre) |
-| `newclasses.py` | ricava le otto classi nuove dai personaggi esistenti; lo usa `pixellab_import.py` |
-| `pixellab_portraits.py` | ritratti 64x64 per classe, popolo e squadra |
-| `icons.py` | icone 32x32 disegnate in casa e atlante `items.png` (16 colonne, 228 icone); `--check` elenca quelle mancanti |
+| `newclasses.py` | personaggi delle otto classi nuove, per tutti i popoli e i fotogrammi, sul corpo di una classe esistente; lo usa `pixellab_import.py` |
+| `brush.py` | il pennello dei ritratti e delle icone: volume, luce, pieghe, contorno e rampe di colore |
+| `newfaces.py` | ritratti umani delle otto classi nuove |
+| `peoples.py` | da un ritratto umano a quelli di silvani, rocciosi, alati e ondini |
+| `pixellab_portraits.py` | monta i cento ritratti 64x64 nell'atlante, per classe, popolo e squadra |
+| `icons.py` | 130 icone 32x32 disegnate in casa e atlante `items.png` (16 colonne, 228 icone); `--check` elenca quelle mancanti |
 | `doc_sheets.py` | fogli per la documentazione: `docs/img/sprite_sheet.png`, `popoli.png`, `ritratti.png`, `icone.png` |
 | `worldmap2x.py` | mappa della campagna raddoppiata a 960x544 |
 | `master_palette.py` | riduce tutta la grafica a 256 colori (k-means in OKLab): `palette.png`, `palette_lut.png`, `docs/palette.gpl`. Va lanciato per ultimo |

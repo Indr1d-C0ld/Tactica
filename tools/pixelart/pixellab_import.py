@@ -25,7 +25,9 @@ ricavate da quelle esistenti con `newclasses.py`.
 from __future__ import annotations
 
 import colorsys
+import os
 import sys
+from multiprocessing import Pool
 from pathlib import Path
 
 from PIL import Image
@@ -157,24 +159,29 @@ def team_only(row: Image.Image, team: int) -> Image.Image:
     return out
 
 
+def pack_of(cls: str, people: str) -> Path:
+    return SRC / cls / "pack" if people == "human" else SRC / "people" / people / cls / "pack"
+
+
+def drawn(cls: str, people: str) -> bool:
+    return (pack_of(cls, people) / "Idle" / "rotations" / "south-east.png").exists()
+
+
+def unit_rows(job: tuple[str, str]) -> list[Image.Image]:
+    """Le due righe (blu e rossa) di una classe per un popolo."""
+    cls, people = job
+    if cls in newclasses.NEW:  # stesso corpo della classe madre, mestiere diverso
+        base = newclasses.transform(cls, class_row(pack_of(newclasses.PARENT[cls], people)), people, artkit.KEY_TEAM)
+    else:
+        base = class_row(pack_of(cls, people if drawn(cls, people) else "human"))
+    return [team_only(base, 0), team_only(base, 1)]
+
+
 def people_sheet() -> tuple[Image.Image, int]:
-    rows, found = [], 0
-    for cls in artkit.CLASS_ORDER:
-        for people in PEOPLE:
-            pack = SRC / cls / "pack" if people == "human" else SRC / "people" / people / cls / "pack"
-            if people != "human" and (pack / "Idle" / "rotations" / "south-east.png").exists():
-                found += 1
-            elif people != "human":
-                pack = SRC / cls / "pack"
-            base = class_row(pack)
-            rows += [team_only(base, 0), team_only(base, 1)]
-    # Le classi nuove: stesso corpo della classe madre, mestiere diverso.
-    for cls in newclasses.NEW:
-        parent = newclasses.PARENT[cls]
-        for people in PEOPLE:
-            pack = SRC / parent / "pack" if people == "human" else SRC / "people" / people / parent / "pack"
-            base = newclasses.transform(cls, class_row(pack), people, artkit.KEY_TEAM)
-            rows += [team_only(base, 0), team_only(base, 1)]
+    found = sum(drawn(c, p) for c in artkit.CLASS_ORDER for p in PEOPLE if p != "human")
+    jobs = [(c, p) for c in (*artkit.CLASS_ORDER, *newclasses.NEW) for p in PEOPLE]
+    with Pool(min(6, os.cpu_count() or 1)) as pool:
+        rows = [r for pair in pool.map(unit_rows, jobs, chunksize=4) for r in pair]
     out = Image.new("RGBA", (rows[0].width, CELL * len(rows)), (0, 0, 0, 0))
     for i, r in enumerate(rows):
         out.paste(r, (0, i * CELL))

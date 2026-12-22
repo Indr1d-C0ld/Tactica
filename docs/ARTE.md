@@ -1,10 +1,10 @@
 # Grafica: specifiche per il pixel artist
 
-Tutta la grafica del gioco è originale. Lo schermo è di **960×540 pixel in 256 colori** ([palette.gpl](palette.gpl), per GIMP, Aseprite e Krita): un disegno nuovo può usare altri colori, ma a schermo ognuno diventa il più vicino della palette. Font, cornici, vegetazione, fondali e grafica di riserva sono generati da `tools/pixelart` (vedi il suo README); il terreno è dipinto da `client-ext/src/paint.rs`. Gli effetti degli incantesimi li disegna dal vivo `client-ext/src/fx.rs`. Personaggi delle prime dodici classi (anche per popolo), ritratti, parte delle icone e mappa del mondo sono fatti con [PixelLab](https://pixellab.ai): le immagini scaricate sono nel repository e il gioco non ha bisogno di PixelLab per funzionare. Questa pagina spiega anche come sostituire la grafica con altra disegnata a mano, senza toccare il codice del client.
+Tutta la grafica del gioco è originale. Lo schermo è di **960×540 pixel in 256 colori** ([palette.gpl](palette.gpl), per GIMP, Aseprite e Krita): un disegno nuovo può usare altri colori, ma a schermo ognuno diventa il più vicino della palette. Font, cornici, vegetazione, fondali e grafica di riserva sono generati da `tools/pixelart` (vedi il suo README); il terreno è dipinto da `client-ext/src/paint.rs`. Gli effetti degli incantesimi li disegna dal vivo `client-ext/src/fx.rs`. Le altre otto classi, 88 ritratti su 100 e 130 icone su 228 li disegnano i programmi di `tools/pixelart`. I personaggi delle prime dodici classi (anche per popolo), i loro dodici ritratti umani, 98 icone e la mappa del mondo sono fatti con [PixelLab](https://pixellab.ai): le immagini scaricate sono nel repository e il gioco non ha bisogno di PixelLab per funzionare. Questa pagina spiega anche come sostituire la grafica con altra disegnata a mano, senza toccare il codice del client.
 
-## Grafica fatta con PixelLab
+## Personaggi, ritratti e icone
 
-Secondo i termini di servizio di PixelLab (sezione 3.3), le immagini generate appartengono a chi le crea e si possono usare e distribuire per qualsiasi scopo, tranne l'addestramento di altri modelli. Per questo sono incluse nel repository sotto la licenza del progetto.
+Qui convivono disegni fatti con PixelLab e disegni dei nostri programmi, nello stesso stile. Secondo i termini di servizio di PixelLab (sezione 3.3), le immagini generate appartengono a chi le crea e si possono usare e distribuire per qualsiasi scopo, tranne l'addestramento di altri modelli. Per questo sono incluse nel repository sotto la licenza del progetto.
 
 **Personaggi** (`tools/pixelart/pixellab/<classe>/pack/`):
 
@@ -25,9 +25,26 @@ Secondo i termini di servizio di PixelLab (sezione 3.3), le immagini generate ap
 | azione, KO e camminata | da fotogrammi scelti delle animazioni |
 | colore della squadra | il blu saturo dei vestiti va nei colori chiave della squadra; l'acciaio, bluastro ma poco saturo, resta com'è |
 
-**Le otto classi nuove** (Asceta, Negromante, Cronomante, Danzalame, Berserker, Artificiere, Tempestario, Oracolo) non hanno ancora disegni propri di PixelLab: `newclasses.py` le ricava dai personaggi esistenti, con tinte, accessori e armi nuove, per tutti i popoli e le animazioni. Quando arriveranno i disegni originali basterà mettere i loro pacchetti in `pixellab/<classe>/pack/`, come per le altre.
+**Le otto classi nuove** (Asceta, Negromante, Cronomante, Danzalame, Berserker, Artificiere, Tempestario, Oracolo) le disegna `newclasses.py`. Ognuna parte dal corpo di una classe esistente, così eredita le animazioni di tutti e cinque i popoli, e poi cambia mestiere: stoffe, copricapo o chioma ridisegnati, e un'arma impugnata, con l'asta fino a terra e il pugno chiuso sopra. Le posizioni delle mani, per popolo e fotogramma, sono nella tabella `HAND`.
 
-**Ritratti** (`tools/pixelart/pixellab/portraits/<popolo>_<classe>.png`): busti 64×64 con lo strumento Pro Flash, tutti nello stile del primo (quello dell'Avanguardia, passato come immagine di stile). Ci sono i dodici ritratti umani; quelli delle classi nuove ne derivano, e per gli altri popoli il gioco usa quello umano della classe. `python3 tools/pixelart/pixellab_portraits.py` scrive `client/assets/override/portraits.png`: una colonna per classe, riga `popolo * 2 + squadra`; per la squadra 1 il blu (vestiti e sfondo) ruota verso il rosso. Compaiono nella scheda dell'unità in battaglia e nel roster.
+| Classe | Corpo di partenza | Segni |
+|---|---|---|
+| Asceta | Alchimista | testa rasata, fascia della squadra annodata, drappo zafferano, rosario, pugni fasciati |
+| Negromante | Geomante | mantello viola, bastone col teschio cornuto, occhi e orlo verdi |
+| Cronomante | Invocatore | bastone con l'orologio, quadrante ricamato sulla schiena |
+| Danzalame | Spadaruna | coda di capelli, diadema, sciabola rosa, sete dorate |
+| Berserker | Custode | testa di lupo per cappuccio, pelliccia, barba, ascia doppia |
+| Artificiere | Alchimista | occhialoni verdi, caldaia sulla schiena che sbuffa, chiave inglese |
+| Tempestario | Alchimista | chioma ritta, forcella d'acciaio col fulmine |
+| Oracolo | Guaritore | cappuccio lilla, benda viola con l'occhio d'oro, bastone con l'occhio |
+
+**Ritratti:** 64×64, uno per classe e popolo, cento in tutto. I dodici umani delle prime classi (`tools/pixelart/pixellab/portraits/human_<classe>.png`) sono fatti con lo strumento Pro Flash di PixelLab, tutti nello stile del primo. Gli altri 88 li disegnano i nostri programmi:
+
+- `newfaces.py` compone gli umani delle otto classi nuove: riusa volti, mani e busti degli originali e ridisegna capelli, copricapi, armi e accessori;
+- `peoples.py` trasforma un ritratto umano negli altri quattro popoli. Riconosce pelle, capelli e occhi, li ritinge secondo classe e popolo, poi aggiunge i tratti propri: orecchie a punta, foglie e fiori per i Silvani; pelle a facce di pietra e cristalli per i Rocciosi; ali e piume alle tempie per gli Alati; pinne, perle e bolle per gli Ondini;
+- `brush.py` è il pennello comune: forme calcolate a otto volte la risoluzione, luce dall'alto a sinistra, pochi toni per rampa, contorno quasi nero, nessun pixel isolato.
+
+`python3 tools/pixelart/pixellab_portraits.py` li monta in `client/assets/override/portraits.png`: una colonna per classe, riga `popolo * 2 + squadra`; per la squadra 1 il blu (vestiti e sfondo) ruota verso il rosso. Per sostituirne uno con un disegno a mano basta mettere `<popolo>_<classe>.png` in `pixellab/portraits/`: ha la precedenza su quello generato. Compaiono nella scheda dell'unità in battaglia e nel roster.
 
 ![Ritratti](img/ritratti.png)
 
@@ -35,7 +52,7 @@ Secondo i termini di servizio di PixelLab (sezione 3.3), le immagini generate ap
 
 **Freccia dell'unità attiva** (`tools/pixelart/pixellab/scene/`): dorata, 32×32, Pixflux. `python3 tools/pixelart/pixellab_scene.py` la installa in `client/assets/override/` in una copia di `terrain.png`.
 
-**Icone degli oggetti:** 228, da 32×32, in un atlante a 16 colonne (`client/assets/items.png`, indice in `items.json`). Novantotto vengono da PixelLab (`tools/pixelart/pixellab/icons/`); le altre 130 (basi e leggendari nuovi, gemme nelle cinque purezze, essenze, catalizzatori, consumabili e pergamene) le disegna `icons.py` in `pixellab/icons_extra/`. `icons.py --check` elenca quelle che il gioco chiede e che mancano.
+**Icone degli oggetti:** 228, da 32×32, in un atlante a 16 colonne (`client/assets/items.png`, indice in `items.json`). Novantotto vengono da PixelLab (`tools/pixelart/pixellab/icons/`); le altre 130 (basi e leggendari nuovi, gemme nelle cinque purezze, essenze, catalizzatori, consumabili e pergamene) le disegna `icons.py` in `pixellab/icons_extra/`, con lo stesso pennello dei ritratti. Le sedici pergamene hanno cinque pose e un simbolo per incantesimo; le gemme crescono con la purezza, dalle schegge sulla roccia alla pietra montata in oro. `icons.py --check` elenca quelle che il gioco chiede e che mancano.
 
 ![Icone](img/icone.png)
 

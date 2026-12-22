@@ -233,6 +233,8 @@ func _process(delta: float) -> void:
 	_film_t += delta * 1000.0
 	if _film_t >= float(opts["film"]):
 		_film_t = 0.0
+		if not DisplayServer.window_can_draw():
+			RenderingServer.force_draw(false)  # finestra coperta: Godot non ridisegna da solo
 		_film.append(get_viewport().get_texture().get_image())
 		if _film.size() >= 60:
 			var dir := str(opts.get("shots", "."))

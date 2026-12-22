@@ -57,10 +57,14 @@ def main():
     save(grow(sheet, 3), "popoli.png")
 
     faces = Image.open(ASSETS / "override/portraits.png").convert("RGBA")
-    sheet = board(half * 66 + 2, 2 * 66 + 2)
+    # Venti classi per cinque popoli, in due fasce: blu sopra, rossi sotto.
+    sheet = board(half * 66 + 2, 2 * (PEOPLES * 66 + 4))
     for c in range(classes):
-        face = faces.crop((c * 64, 0, c * 64 + 64, 64))
-        sheet.alpha_composite(face, (2 + c % half * 66, 2 + c // half * 66))
+        for p in range(PEOPLES):
+            band = c // half
+            y = (p * 2 + band) * 64
+            face = faces.crop((c * 64, y, c * 64 + 64, y + 64))
+            sheet.alpha_composite(face, (2 + c % half * 66, 2 + band * (PEOPLES * 66 + 4) + p * 66))
     save(grow(sheet, 2), "ritratti.png")
 
     icons = Image.open(ASSETS / "items.png").convert("RGBA")

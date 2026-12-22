@@ -18,7 +18,7 @@ Le texture vengono da `tools/pixelart` (vedi il suo README). Tutto è pixel-art 
 - **Font:** due bitmap disegnati a pixel, uno da 15 pixel per i testi e uno da 11 per le note; i titoli sono il primo raddoppiato.
 - **Finestre:** cornici d'oro sbalzato su blu notte, con borchie agli angoli.
 - **Fondali:** uno per ambiente (prateria, palude, altopiano, deserto, vulcano), con cielo, monti e un mare di nuvole.
-- **Personaggi:** sprite PixelLab diversi per classe e popolo; ritratti 64×64 nella scheda dell'unità e nel roster.
+- **Personaggi:** sprite diversi per classe e popolo; cento ritratti 64×64 (venti classi per cinque popoli) nella scheda dell'unità e nel roster.
 - **Effetti:** disegnati dal vivo dall'estensione Rust (`client-ext/src/fx.rs`) su una tela di 960×540, nei colori della palette.
 
 ![Battaglia](img/battaglia.png)

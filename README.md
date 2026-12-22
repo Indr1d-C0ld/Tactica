@@ -12,7 +12,7 @@
 
 Tactica è un gioco originale ispirato ai classici tattici a turni delle console portatili. Si gioca su mappe isometriche con altezze, generate da un seed e ruotabili in 3D. Ogni battaglia ha i suoi **Statuti**, regole estratte a sorte: chi le infrange viene sospeso e poi espulso dal campo. Le unità crescono di livello, cambiano fra venti classi, imparano abilità dall'equipaggiamento e combinano talenti, seconda scuola e reazione. Gli avversari dell'IA sono personaggi con nome, carattere e memoria: chi ti batte può tornare a cercarti.
 
-Tutto è originale: regole, storia, nomi, grafica, musica ed effetti sonori. Musiche ed effetti sonori sono sintetizzati da script inclusi nel repository, in stile Sound Blaster (FM) e moduli MIDI anni '90. I personaggi delle prime dodici classi (le altre otto ne derivano), i ritratti, una parte delle icone e la mappa della campagna nascono con [PixelLab](https://pixellab.ai) e sono inclusi come immagini; terreni, effetti degli incantesimi, cornici, fondali e il resto delle icone sono disegnati da programmi inclusi nel repository ([docs/ARTE.md](docs/ARTE.md)).
+Tutto è originale: regole, storia, nomi, grafica, musica ed effetti sonori. Musiche ed effetti sonori sono sintetizzati da script inclusi nel repository, in stile Sound Blaster (FM) e moduli MIDI anni '90. I personaggi delle prime dodici classi, i loro ritratti umani, 98 icone e la mappa della campagna nascono con [PixelLab](https://pixellab.ai) e sono inclusi come immagini. Tutto il resto lo disegnano programmi inclusi nel repository: le altre otto classi, 88 ritratti su 100, 130 icone, terreni, effetti degli incantesimi, cornici e fondali ([docs/ARTE.md](docs/ARTE.md)).
 
 *[English summary below](#in-english).*
 
@@ -133,9 +133,11 @@ I personaggi delle venti classi (riposo, azione, KO e camminata; il blu diventa 
 
 ![Personaggi](docs/img/sprite_sheet.png)
 
-Le stesse classi per i cinque popoli (umani, silvani, rocciosi, alati, ondini) e i ritratti:
+Le stesse classi per i cinque popoli (umani, silvani, rocciosi, alati, ondini):
 
 ![Popoli](docs/img/popoli.png)
+
+Ogni classe ha un ritratto per ciascun popolo, cento in tutto, nei colori delle due squadre:
 
 ![Ritratti](docs/img/ritratti.png)
 
@@ -187,7 +189,7 @@ Il motore è deterministico (SplitMix64 con seed, solo aritmetica intera), quind
 
 ## Compilare ed eseguire
 
-Servono **Rust** (edizione 2024), **Godot 4.7** e **Python 3** con Pillow e numpy (più ffmpeg), questi ultimi solo per rigenerare grafica e audio.
+Servono **Rust** (edizione 2024), **Godot 4.7** e **Python 3** con Pillow, numpy e scipy (più ffmpeg), questi ultimi solo per rigenerare grafica e audio.
 
 ```bash
 cargo test
@@ -273,8 +275,7 @@ Prossimi passi:
 
 1. **Prova sul campo** con altri giocatori.
 2. **PvP classificato a livelli normalizzati.**
-3. **Ritratti propri per i popoli non umani.**
-4. **Grafica e musiche disegnate a mano:** il kit per il pixel artist è pronto ([docs/ARTE.md](docs/ARTE.md)).
+3. **Grafica e musiche disegnate a mano:** il kit per il pixel artist è pronto ([docs/ARTE.md](docs/ARTE.md)).
 
 ## Licenza
 
@@ -297,6 +298,7 @@ I pacchetti per i giocatori includono il motore [Godot Engine](https://godotengi
 - **Crafting:** four trades with twenty levels, fourteen bench operations, gem fusion, transmutation, blueprints and 34 alchemy recipes.
 - **Economy:** a player market with listings, auctions, buy orders and mail, plus eight AI merchants who haggle, remember you, hand out daily contracts and trade on the player market too.
 - **465 achievements** in 21 categories.
+- **Art:** 20 classes for five peoples, each with its own battle sprite and portrait (100 portraits), and 228 item icons. The first twelve classes, their human portraits and 98 icons were made with PixelLab; everything else is drawn by the Python programs in `tools/pixelart`.
 - **Reconnect:** drop out or close the game and you resume the same battle; solo matches wait for you for an hour.
 - **Modes:** single-player campaign with tutorial, PvE, offline skirmish, ELO-matched PvP, 2-6 player co-op clan missions, clan wars (up to 6v6), clan tournaments, ranked seasons.
 - **Tech:**

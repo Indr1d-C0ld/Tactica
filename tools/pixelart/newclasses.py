@@ -1,10 +1,10 @@
-"""Le otto classi nuove (Asceta, Negromante, Cronomante, Danzalame, Berserker,
-Artificiere, Tempestario, Oracolo), ricavate dai personaggi già disegnati.
+"""I personaggi 32x32 delle otto classi nuove (Asceta, Negromante, Cronomante,
+Danzalame, Berserker, Artificiere, Tempestario, Oracolo).
 
-Ogni classe parte da una esistente (stesso corpo, stesse animazioni, tutti e
-cinque i popoli) e cambia mestiere: tinte nuove per stoffe, pelli e metalli,
-accessori dietro la figura (quadrante, caldaia, nastri) e un'arma o un simbolo
-in mano, appoggiato dove nell'originale c'era la gemma del bastone.
+Ogni classe parte dal corpo di una esistente (stesse animazioni, tutti e cinque
+i popoli) e cambia mestiere: tinte delle stoffe, copricapo o chioma disegnati
+di nuovo, e un'arma impugnata davvero, con l'asta fino a terra e il pugno chiuso
+sopra. Gli stessi segni tornano nei ritratti di `newfaces.py`.
 Lavora sulle righe con i colori chiave della squadra, quindi le due squadre
 restano riconoscibili. `pixellab_import.py` la usa per comporre `units_people.png`.
 """
@@ -20,7 +20,7 @@ CELL = 32
 NEW = ("ascetic", "necromancer", "chronomancer", "bladedancer", "berserker", "engineer", "stormcaller", "oracle")
 PARENT = {
     "ascetic": "alchemist", "necromancer": "geomancer", "chronomancer": "summoner", "bladedancer": "runeblade",
-    "berserker": "warden", "engineer": "alchemist", "stormcaller": "arcanist", "oracle": "mender",
+    "berserker": "warden", "engineer": "alchemist", "stormcaller": "alchemist", "oracle": "mender",
 }
 FRONT = (0, 1, 4, 7, 8)
 BACK = (2, 3, 5, 9, 10)
@@ -40,23 +40,28 @@ C = {
     "o": (244, 150, 48), "O": (196, 92, 28), "b": (132, 80, 44), "n": (84, 48, 30),
 }
 
-SKULL = [".kkkkk.", "kiiwwik", "kwewewk", "kiwkwik", ".kiiik.", ".kikik.", "..k.k.."]
-CLOCK = ["..kkkkk..", ".kggggGk.", "kgwwkwwGk", "kgwwkwwGk", "kgwwkkwGk", "kgwwwwwGk", "kGwwwwwGk", ".kGGGGGk.", "..kkkkk.."]
-BOLT = ["...kkkkk", "..kywYk.", ".kywYk..", "kywYkkk.", "kyyywYk.", ".kkywYk.", "..kwYk..", ".kyYk...", ".kYk....", ".kk....."]
-EYE = ["..kkkkk..", ".kvvvvVk.", "kvwwwwwVk", "kwwVUVwwk", "kwwUkUwwk", "kVwVUVwVk", ".kVwwwVk.", "..kUUUk..", "...kkk..."]
-AXE = [
-    "...kk..kk...", ".kksk..kskk.", "kswsskkssSSk", "kwssSSbkSSSk", "kssSSkbkSSDk", "ksSSkkbkkSDk", ".kDk.kbk.kk.",
-    "..k..kbk....", ".....kbk....", ".....kok....", ".....kbk....", ".....kbk....", ".....kbk....", ".....kbk....", ".....knk....",
-    "......k.....",
-]
-SCIMITAR = ["......kk", ".....kwk", "....kwpk", "...kwpk.", "..kwpPk.", "..kwPk..", ".kwpPk..", ".kpPk...", "kgGk....", ".kbk....", "..k....."]
-WRENCH = [".kk.kk.", "ksk.ksk", "kskkkSk", "kssssSk", ".kssSk.", "..ksk..", "..kSk..", "..ksk..", "..kSk..", "..kok..", "..kOk..", "..kkk.."]
+# ------------------------------------------------------------------ disegni a caratteri
+
+SKULL = ["k.........k", "kIk.kkk.kIk", "kIIkwwikIIk", ".kkwwwwikk.", "..kwkwkik..", "..kewewik..", "...kwkik...", "...kikik...", "....kkk...."]
+CLOCK = ["...kgk...", "..kkkkk..", ".kygggGk.", "kywwkwwGk", "kgwwkwwGk", "kgwwkrwdk", "kGwwwwidk", ".kGwiidk.", "..kGddk..", "...kkk..."]
+FORK = [".k.....k.", "kwk...kSk", "kwk.y.kSk", "kwk.wYkSk", "kskyywkSk", "ksk.wykSk", "kssk.kSDk", ".kssSSDk.", "..kkgkk..", "...kGk..."]
+EYE = ["....k....", "..kkgkk..", ".kygggGk.", "kyvwwwVGk", "kgwoKowGk", "kgwoKowdk", "kGVwwwUdk", ".kGGGdk..", "..kkkkk.."]
+AXE = [".kkk.kbk.kkk.", "kwsskkbkkSSDk", "kwsssSrSSSSDk", "kwsssSbSSSSDk", "kwssskbkSSSDk", "kwsskkbkkSSDk", ".kkk.kbk.kkk."]
+SABER = ["......kk", ".....kwk", "....kwpk", "...kwsPk", "...kwpk.", "..kwsPk.", "..kwpPk.", "..kwpPk.", "..kwsPk.", "...kwpPk", ".kkgggkk", "..kkGk.."]
+WRENCH = [".kk.kk.", "kwk.ksk", "kwk.kSk", "kwskkSk", "kwssSDk", ".kwsDk.", "..ksk..", "..kSk..", "..ksk..", "..kSk..", "..krk..", "..kRk.."]
 BOILER = [
-    "..kSk....", "..kDk....", "..kSk....", ".kkkkkk..", "kgggGGdk.", "kgwgGGdk.", "kkkkkkkk.", "kggGGGdk.", "kgrwGGdk.", "kgrrGGdk.",
-    "kggGGGdk.", "kkkkkkkk.", ".kDDDDk..", "..kkkk...",
+    "..kSk....", "..kDk....", ".kkkkkk..", "kyggGGdk.", "kgwgGGdk.", "kkkkkkkk.", "kygGGGdk.", "kgrwGGdk.", "kgrrGGdk.", "kygGGGdk.", "kkkkkkkk.", ".kDDDDk..", "..kkkk...",
 ]
-FIST = ["kkk", "wik", "kkk"]
 FUR = ["k.k.k.kk.k.k", "kikibinbikik", "kbinbbibnbbk", ".kbnbnbbnbk.", "..kkbkkbkk.."]
+# Testa di lupo a elmo: di fronte (muso a destra) e di spalle.
+WOLF = [
+    "..kk....kk......", ".kbbk..kbbk.....", ".kbnbkkbnbk.....", ".kbbbbbbbbbk....", "kbbiibbbbiibkkk.", "kbiiibbkkbiiiink", "kbbiibbkykbiiikk", "kbbbbbbbbbiiiiik", "knbbbbbnkwkkwkk.", ".knbbbnk.k..k...",
+    "..knnbk.........", "...kkk..........",
+]
+WOLF_BACK = [
+    "..k.......k..", ".kbk.....kbk.", ".kbbkkkkkbnk.", ".kbiibibbbnk.", "kbiibbibbbnnk", "kiibbibbnbnnk", "kbibbbbnbbnnk", "kbbbnbbbnbnnk", "knbbnbnbbnnnk", ".knbnnbnnnnk.", ".kknbknnbkkk.", "...kk.kkk....",
+]
+BEARD = ["kOoooOk", "koOoOok", ".koOok.", "..kOk.."]
 
 
 def hsv(c):
@@ -119,53 +124,187 @@ def recolour(im, fn, keys):
                 px[x, y] = c + (a,)
 
 
+# ------------------------------------------------------------------ impugnature
+
+WOOD = [(140, 88, 48), (104, 62, 34)]
+METAL = [(214, 222, 232), (142, 152, 172)]
+FLESH = {"human": [(248, 196, 160), (206, 128, 96)], "sylvan": [(240, 188, 116), (186, 120, 62)], "stonekin": [(188, 194, 206), (112, 118, 134)],
+         "winged": [(250, 204, 172), (212, 134, 104)], "undine": [(124, 226, 196), (52, 146, 134)]}
+
+# Mano destra (a destra di chi guarda) nei fotogrammi dell'alchimista, l'unico corpo che non regge armi.
+HAND = {
+    "human": {0: (23, 22), 2: (23, 22), 4: (22, 20), 7: (22, 17), 8: (24, 17), 9: (23, 19), 10: (22, 20)},
+    "sylvan": {0: (22, 22), 2: (22, 22), 4: (23, 20), 7: (19, 19), 8: (20, 19), 9: (21, 20), 10: (21, 21)},
+    "stonekin": {0: (25, 23), 2: (26, 23), 4: (24, 21), 7: (21, 20), 8: (21, 21), 9: (25, 20), 10: (23, 22)},
+    "winged": {0: (23, 21), 2: (22, 20), 4: (23, 20), 7: (20, 18), 8: (22, 17), 9: (23, 17), 10: (21, 20)},
+    "undine": {0: (23, 22), 2: (23, 22), 4: (25, 20), 7: (21, 21), 8: (23, 18), 9: (23, 19), 10: (21, 21)},
+}
+
+
+def hand(people, f):
+    """Dove sta la mano in questo fotogramma (i secondi fotogrammi seguono il primo)."""
+    table = HAND[people]
+    if f in (1, 3):
+        return table[f - 1]
+    if f == 5:
+        x, y = table[2]
+        return x + 1, y - 1
+    return table[f]
+
+
+def put(im, x, y, c):
+    if 0 <= x < CELL and 0 <= y < CELL:
+        im.putpixel((x, y), tuple(c) + (255,))
+
+
+def shaft(im, x, y0, y1, ramp=WOOD, lean=0.0):
+    """Asta di un pixel col suo contorno; `lean` la inclina."""
+    for y in range(y0, min(CELL - 1, y1) + 1):
+        q = x + round((y - y0) * lean)
+        put(im, q - 1, y, C["k"])
+        put(im, q + 1, y, C["k"])
+    for y in range(y0, min(CELL - 1, y1) + 1):
+        put(im, x + round((y - y0) * lean), y, ramp[(y // 2) % 2])
+    put(im, x + round((y1 - y0) * lean), min(CELL - 1, y1 + 1), C["k"])
+
+
+def fist(im, x, y, people, glove=None):
+    """Pugno chiuso sull'asta."""
+    a, b = glove or FLESH[people]
+    for dx in range(-2, 2):
+        for dy in range(-1, 3):
+            if dx in (-2, 1) or dy in (-1, 2):
+                if not (dx in (-2, 1) and dy in (-1, 2)):
+                    put(im, x + dx, y + dy, C["k"])
+            else:
+                put(im, x + dx, y + dy, a if dy == 0 else b)
+
+
+def staff(im, f, people, head, x, y, ramp=WOOD, up=12, ground=29, glove=None):
+    """Bastone impugnato: asta fino a terra, testa in cima, pugno in (x, y)."""
+    x = max(4, min(26, x))
+    top = max(len(head) - 2, y - up)
+    if f == 4:  # colpo: il bastone si abbassa in avanti
+        shaft(im, x, top + 3, y + 5, ramp)
+        stamp(im, head, x, top + 3 - len(head) // 2 + 1)
+    else:
+        shaft(im, x, top, min(ground, y + 9), ramp)
+        stamp(im, head, x, top - len(head) // 2 + 1)
+    fist(im, x, y, people, glove)
+
+
+def tone(ramp, v, lo=0.12, hi=0.95):
+    return ramp[max(0, min(len(ramp) - 1, int((v - lo) / (hi - lo) * len(ramp))))]
+
+
+def lower_head(im, f, y0, n):
+    """Accorcia di `n` righe una testa troppo alta, togliendo le righe da y0 in giù (occhialoni compresi)."""
+    top = im.crop((0, 0, CELL, y0))
+    im.paste(Image.new("RGBA", (CELL, y0 + n), (0, 0, 0, 0)), (0, 0))
+    im.paste(top, (0, n))
+
+
+def crown(im, f, people, ramp, spikes, box_):
+    """Chioma disegnata col pennello sopra la testa: `spikes` = [(punti, larghezze)] relativi al riquadro."""
+    import numpy as np
+
+    import brush
+
+    c = brush.Canvas(CELL, bg=(0, 0, 0))
+    x0, y0, w, h = box_
+    his = [c.stroke_m([(x0 + px * w, y0 + py * h) for px, py in pts], [q * w for q in ws]) for pts, ws in spikes]
+    c.outline(his, ramp)
+    body = c.m > 0
+    for hi in his:
+        c.part(hi, ramp, depth=1.8, line=tuple(ramp[1]), clip=body & (c.a.sum(2) != sum(brush.INK)))
+    a = c.a
+    for y, x in zip(*np.nonzero(c.m > 0)):
+        im.putpixel((int(x), int(y)), tuple(int(v) for v in a[y, x]) + (255,))
+
+
 # ------------------------------------------------------------------ ricette
+
+GOGGLES = {"human": (4, 4), "sylvan": (4, 3), "stonekin": (4, 3), "winged": (5, 3), "undine": (4, 3)}
+SAFFRON = [(150, 62, 22), (206, 96, 26), (242, 146, 40), (255, 196, 92)]
+
+
+def is_goggle(people, x, y, h, s, v, t):
+    if not (t + 2 <= y < t + 9 and 11 <= x <= 23):
+        return False
+    if people == "stonekin":
+        return 0.45 < h < 0.72 and s > 0.35 and v > 0.6 or h < 0.16 and s > 0.6 and v > 0.85
+    return 0.45 < h < 0.72 and v > (0.85 if people == "undine" else 0.45) and (people != "winged" or s > 0.25) or v > 0.88 and s < 0.25 and people != "winged"
+
+
+def is_brown(h, s, v):
+    return (h < 0.13 or h > 0.88) and s > 0.3 and 0.12 < v < 0.72
 
 
 def ascetic(im, f, people, keys):
-    t = top_of(im)
     level = {k: i for i, k in enumerate(keys)}
-    saffron = [(150, 62, 22), (206, 96, 26), (242, 146, 40), (255, 196, 92)]
+    t = top_of(im)
+    skin = {"human": [(120, 62, 46), (190, 116, 84), (240, 180, 142), (255, 214, 184)], "winged": [(116, 60, 44), (184, 112, 80), (236, 172, 132), (254, 208, 172)]}.get(people)
 
     def fn(x, y, h, s, v, key):
-        if key and y < t + 21:
+        if key and y < t + 21 and y >= t + 9:
             r, g, b, _ = im.getpixel((x, y))
-            return saffron[level[(r, g, b)]]
-        if f != KO and y < t + 9:
-            if 0.45 < h < 0.62 and s > 0.25 and v > (0.85 if people == "undine" else 0.5):  # lenti -> fascia
-                return C["r"]
-        if people == "human" and h < 0.12 and s > 0.4 and v < 0.66 and y < t + (13 if f in BACK else 9) and f != KO:  # capelli
-            return rgb(0.62, 0.25, v * 0.55)
+            return SAFFRON[level[(r, g, b)]]
+        if skin and (y < t + (14 if f in BACK else 10) if f != KO else x < 13) and not (people == "winged" and s < 0.3) and is_brown(h, s, v):
+            return tone(skin, v, 0.06, 0.56)  # testa rasata
         return None
 
     recolour(im, fn, keys)
     if f == KO:
         return
-    # Fascia sulla fronte con i capi al vento.
-    row = t + 5
-    xs = [x for x in range(8, 25) if im.getpixel((x, row))[3]]
+    # Fascia della squadra al posto degli occhialoni, annodata con due capi al vento.
+    row = t + GOGGLES[people][0] + 1
+    xs = [x for x in range(7, 25) if im.getpixel((x, row + 1))[3]]
     if people == "winged":
-        xs = [x for x in xs if x >= 11]
-    if xs:
-        for x in range(xs[0] + 1, xs[-1]):
-            im.putpixel((x, row), C["r"] + (255,))
-            if im.getpixel((x, row + 1))[3] and (x + f) % 3 == 0:
-                im.putpixel((x, row + 1), C["R"] + (255,))
-        side = xs[-1] if f in FRONT else xs[0]
-        d = 1 if f in FRONT else -1
-        for i, (dx, dy, c) in enumerate([(0, 0, "R"), (1, 1, "r"), (2, 1, "r"), (3, 2 + f % 2, "R"), (1, 2, "R"), (2, 3, "r")]):
-            q = (side + d * dx, row + dy)
-            if 0 <= q[0] < CELL:
-                im.putpixel(q, C[c] + (255,))
-    if f in FRONT:  # rosario di legno
-        for x, y in ((12, 14), (13, 15), (15, 16), (17, 16), (19, 15), (20, 14)):
+        xs = [x for x in xs if 10 <= x <= 22]
+    if people == "sylvan":
+        xs = [x for x in xs if x >= 9]
+    lo, hi = xs[0], xs[-1]
+    for x in range(lo + 1, hi):  # due righe di stoffa e un filo d'ombra sotto
+        lit = x < (lo + hi) // 2 + 1
+        if people != "sylvan" or f in BACK:
+            q = im.getpixel((x, row - 1))
+            if sum(q[:3]) < 200:
+                put(im, x, row - 1, im.getpixel((x, max(0, row - 2)))[:3])
+        put(im, x, row, keys[3] if lit else keys[2])
+        put(im, x, row + 1, keys[2] if lit else keys[1])
+        q = im.getpixel((x, row + 2))
+        if f in FRONT and sum(q[:3]) > 300:
+            put(im, x, row + 2, tuple(int(v * 0.72) for v in q[:3]))
+    side, d = (lo, -1) if f in FRONT else (hi - 3, 1)
+    wave = f % 2
+    for i, (dx, dy) in enumerate(((0, 0), (1, 0), (2, 1), (3, 1 + wave), (4, 2), (1, 2), (2, 3), (3, 4 - wave))):
+        for ex, ey in ((0, -1), (0, 1), (d, 0)):
+            q = (side + d * dx + ex, row + dy + ey)
+            if 0 <= q[0] < CELL and 0 <= q[1] < CELL and not im.getpixel(q)[3]:
+                put(im, *q, C["k"])
+    for i, (dx, dy) in enumerate(((0, 0), (1, 0), (2, 1), (3, 1 + wave), (4, 2), (1, 2), (2, 3), (3, 4 - wave))):
+        put(im, side + d * dx, row + dy, keys[3 if i < 3 else 1 if i > 5 else 2])
+    if f in FRONT:  # rosario di grani grossi, col pendente
+        for i, (x, y) in enumerate(((11, 15), (13, 17), (15, 18), (18, 18), (20, 17), (21, 15))):
             if im.getpixel((x, t + y))[3]:
-                im.putpixel((x, t + y), C["n" if x % 2 else "b"] + (255,))
+                put(im, x, t + y, C["o"] if i % 2 else (150, 96, 52))
+                put(im, x, t + y + 1, C["n"])
+        put(im, 16, t + 19, C["r"])
+        put(im, 17, t + 19, C["R"])
+    # Pugni fasciati di bianco.
+    x, y = hand(people, f)
+    if f == 4:
+        x += 2
+    for dx in range(-2, 3):
+        for dy in range(-2, 3):
+            if abs(dx) + abs(dy) <= 3:
+                ink = abs(dx) == 2 or abs(dy) == 2
+                put(im, x + dx, y + dy, C["k"] if ink else C["w"] if dx + dy < 0 else C["i"] if dx + dy == 0 else FLESH[people][1])
 
 
 def necromancer(im, f, people, keys):
     gem = spot(im, lambda h, s, v: 0.33 < h < 0.55 and s > 0.45 and v > 0.45, (0, 0, CELL, 20), True) if f not in (KO, 4) else None
-    if people == "undine" and gem and 12 <= gem[0] <= 20:
+    if people == "undine" and (f in BACK or gem and 12 <= gem[0] <= 20):
         gem = None
 
     def fn(x, y, h, s, v, key):
@@ -182,16 +321,21 @@ def necromancer(im, f, people, keys):
     recolour(im, fn, keys)
     if f == KO:
         return
+    t = top_of(im)
     left = {"human": (10, 6), "sylvan": (9, 7), "stonekin": (11, 8)}.get(people)
-    if left and f in FRONT:
-        gem = (27, top_of(im) + 7) if f == 4 else (left[0], top_of(im) + left[1])
-    if gem:
-        stamp(im, SKULL, gem[0], gem[1])
-    # Occhi verdi sotto il cappuccio.
+    if left and f in FRONT and f != 4:  # il bastone è già nella mano sinistra
+        stamp(im, SKULL, left[0] - 2, t + left[1])
+    elif gem:
+        stamp(im, SKULL, max(6, min(25, gem[0])), max(4, gem[1]))
+    else:
+        staff(im, f, people, SKULL, 25, t + 18, [(92, 70, 108), (58, 42, 74)])
     if f in FRONT:
-        t = top_of(im)
-        for x in (14, 18):
-            im.putpixel((x, t + 10), C["e"] + (255,))
+        for x in (14, 18):  # occhi verdi
+            put(im, x, t + 10, C["e"])
+        for x in (12, 16, 20):  # orlo spettrale
+            p = im.getpixel((x, t + 22))
+            if p[3] and sum(p[:3]) > 120:
+                put(im, x, t + 22, C["E"])
 
 
 def chronomancer(im, f, people, keys):
@@ -206,32 +350,21 @@ def chronomancer(im, f, people, keys):
     if f == KO:
         return
     t = top_of(im)
-    halo = Image.new("RGBA", im.size, (0, 0, 0, 0))
-    cx, cy, r = 16, t + 8, 10.5
-    for a in range(0, 720):
-        k = math.radians(a / 2)
-        for rr, c in ((r, "G"), (r - 1, "g"), (r + 1, "k"), (r - 2, "k")):
-            x, y = round(cx + rr * math.cos(k)), round(cy + rr * math.sin(k))
-            if 0 <= x < CELL and 0 <= y < CELL and not halo.getpixel((x, y))[3]:
-                halo.putpixel((x, y), C[c] + (255,))
-    for i in range(12):
-        k = math.radians(i * 30 + f * 6)
-        x, y = round(cx + (r - 0.5) * math.cos(k)), round(cy + (r - 0.5) * math.sin(k))
-        if 0 <= x < CELL and 0 <= y < CELL:
-            halo.putpixel((x, y), C["w"] + (255,))
-    if f in FRONT:
-        halo.alpha_composite(im)
-        im.paste(halo)
-    else:  # di spalle il quadrante sta sulla schiena, più piccolo
-        stamp(im, CLOCK, 16, t + 15)
-    if not orb and f in FRONT:
-        orb = (25, t + 10)
+    if f in BACK:  # quadrante ricamato sul mantello
+        cx, cy = 16, t + 17
+        for i in range(12):
+            k = math.radians(i * 30)
+            put(im, round(cx + 3.4 * math.cos(k)), round(cy + 3.4 * math.sin(k)), C["g"] if i % 3 == 0 else C["G"])
+        for q in ((cx, cy), (cx, cy - 1), (cx, cy - 2), (cx + 1, cy)):
+            put(im, *q, C["w"])
     if orb:
-        stamp(im, CLOCK, max(4, min(27, orb[0])), max(4, orb[1]))
+        stamp(im, CLOCK, max(5, min(26, orb[0])), max(5, orb[1]))
+    else:
+        staff(im, f, people, CLOCK, 25, t + 18, [(214, 160, 66), (150, 100, 40)])
 
 
 def bladedancer(im, f, people, keys):
-    hair = {"human": (0.97, 0.78, 1.5), "sylvan": (0.93, 0.6, 1.1), "winged": (0.90, 0.45, 1.0), "undine": (0.86, 0.5, 1.0), "stonekin": (0.95, 0.5, 1.2)}[people]
+    hair = {"human": (0.985, 0.78, 1.65), "sylvan": (0.30, 0.62, 1.05), "winged": (0.11, 0.16, 1.0), "undine": (0.76, 0.5, 1.0), "stonekin": (0.95, 0.5, 1.2)}[people]
     t = top_of(im)
 
     def fn(x, y, h, s, v, key):
@@ -242,32 +375,64 @@ def bladedancer(im, f, people, keys):
             return rgb(hair[0], hair[1], v * hair[2])
         if people == "sylvan" and 0.1 < h < 0.2 and s > 0.3 and v < 0.75 and (head or f in BACK):
             return rgb(hair[0], hair[1], v * hair[2])
-        if people == "undine" and 0.36 < h < 0.5 and y < t + 7:
+        if people == "undine" and 0.36 < h < 0.62 and y < t + (6 if f in FRONT else 14) and not key:
             return rgb(hair[0], hair[1], v)
         if s < 0.32 and v > 0.28 and y >= t + 9 and not (people == "winged" and x < 13) and not (people == "stonekin" and v < 0.45):
             return rgb(0.11, 0.55, v * 1.05)  # armatura -> sete dorate
-        if 0.44 < h < 0.58 and s > 0.3 and v > 0.5:
+        if 0.44 < h < 0.58 and s > 0.3 and v > 0.5 and not (people == "undine" and y < t + 14):
             return rgb(0.92, 0.45, v)  # rune della lama -> rosa
         return None
 
     recolour(im, fn, keys)
     if f == KO:
         return
-    # Nastri che seguono il giro.
+    # Dietro: coda di capelli e nastro di seta che seguono il giro.
     back = Image.new("RGBA", im.size, (0, 0, 0, 0))
-    for side in (-1, 1):
-        for i in range(13):
-            x = 16 + side * (5 + i * 3 // 4)
-            y = t + 15 + round(2.4 * math.sin(i * 0.42 + f * 1.3 + side)) + i // 4
-            for dy, c in ((-1, "Q"), (0, "p"), (1, "P"), (2, "Q")):
-                if 0 <= x < CELL and 0 <= y + dy < CELL:
-                    back.putpixel((x, y + dy), C[c] + (255,))
+    lock = [rgb(hair[0], hair[1], v) for v in ((0.34, 0.55, 0.78, 0.92) if people != "winged" else (0.5, 0.7, 0.88, 0.98))]
+    if people == "stonekin":
+        lock = [(94, 24, 44), (160, 40, 62), (220, 74, 92), (252, 150, 150)]
+    d = -1 if f in FRONT else 1
+    if people != "winged":
+        tail = {}
+        for i in range(13):  # la coda si assottiglia e ondeggia
+            x = 16 + d * (5 + min(6, i * 3 // 4)) + round(1.0 * math.sin(i * 0.55 + f * 1.5))
+            r = 2 if i < 7 else 1 if i < 11 else 0
+            for q in range(-r, r + 1):
+                tail[(x + q, t + 4 + i)] = lock[max(0, min(3, 2 - q * -d - (i > 8)))]
+        for (x, y) in tail:
+            for ex, ey in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                if (x + ex, y + ey) not in tail:
+                    put(back, x + ex, y + ey, C["k"])
+        for (x, y), c in tail.items():
+            put(back, x, y, c)
+    for i in range(11):
+        x = 16 - d * (5 + i * 3 // 4)
+        y = t + 16 + round(2.0 * math.sin(i * 0.5 + f * 1.3)) + i // 4
+        for dy, c in ((-1, "Q"), (0, "p"), (1, "P"), (2, "Q")):
+            put(back, x, y + dy, C[c])
     back.alpha_composite(im)
     im.paste(back)
-    if f in (0, 1, 7, 8):
-        stamp(im, SCIMITAR, 26, t + 11)
-    elif f in (2, 3, 9, 10):
-        stamp(im, SCIMITAR, 6, t + 11, flip=True)
+    if f in FRONT and people == "human":  # ciocche lunghe ai lati del viso
+        for y in range(t + 6, t + 14):
+            for x, c in ((12, 2), (13, 1), (22, 1)):
+                if y < t + 12 or x == 12:
+                    put(im, x, y, lock[c])
+            put(im, 11, y, C["k"])
+        put(im, 12, t + 14, C["k"])
+    # Diadema.
+    if f in FRONT and people != "stonekin":
+        row = t + (5 if people != "sylvan" else 6)
+        for x in range(12, 22):
+            p = im.getpixel((x, row))
+            if p[3] and sum(p[:3]) > 60:
+                put(im, x, row, C["g"] if x < 18 else C["G"])
+        put(im, 18, row, C["p"])
+        put(im, 18, row + 1, C["P"])
+    x, y = (25, t + 19) if f in FRONT else (6, t + 19)
+    if f == 4:
+        x, y = 26, t + 16
+    stamp(im, SABER, x + (1 if f in FRONT else -1), y - 6, flip=f in BACK)
+    fist(im, x, y, people)
 
 
 def berserker(im, f, people, keys):
@@ -279,21 +444,64 @@ def berserker(im, f, people, keys):
         if people == "winged" and x < 12 and y < t + 15:
             return None
         if s < 0.42 and v > 0.13:
-            if y < t + 10:  # elmo d'osso
-                return rgb(0.09, 0.30, min(1.0, v * 1.45))
-            return rgb(0.06, 0.52, min(0.75, v * 0.95))  # pelliccia e cuoio
+            return rgb(0.06, 0.52, min(0.75, v * 0.95))  # ferro -> pelliccia e cuoio
         return None
 
     recolour(im, fn, keys)
     if f == KO:
+        # Il cappuccio di lupo resta in testa anche a terra, col muso all'insù.
+        x0, y0, _, y1 = im.getbbox()
+        head = Image.new("RGBA", (CELL, CELL), (0, 0, 0, 0))
+        stamp(head, WOLF, 16, 16)
+        head = head.rotate(90)
+        box = head.getbbox()
+        head = head.crop(box)
+        x, y = max(0, x0 + (5 if people == "winged" else 0) - 1), max(0, min(CELL - head.height, (y0 + y1) // 2 - head.height // 2 + 1))
+        if people != "winged":
+            im.paste((0, 0, 0, 0), (x0, 0, x + head.width - 2, CELL))
+        im.alpha_composite(head, (x, y))
         return
+    if f in FRONT:  # petto nudo e fascia della squadra di traverso, come nel ritratto
+        light, dark = FLESH[people]
+        deep = tuple(int(v * 0.62) for v in dark)
+        t0, t = t, t - (3 if f in (7, 8) else 0)  # camminando è più basso: le gambe restano scoperte
+        for y in range(t + 16, t + 25):
+            half = 5 if y < t + 22 else 4
+            for x in range(16 - half, 17 + half):
+                if x in (16 - half, 16 + half):
+                    put(im, x, y, C["k"])
+                    continue
+                c = light if x < 17 else dark
+                if y == t + 20 and x not in (16,) or x == 16 and y > t + 18 or x == 15 + half:
+                    c = dark if x < 16 else deep
+                put(im, x, y, c)
+        for i in range(9):
+            x = 12 + i
+            y = t + 17 + (i * 3) // 4
+            for dy, c in ((-1, C["k"]), (0, keys[3]), (1, keys[2]), (2, keys[1]), (3, C["k"])):
+                put(im, x, y + dy, c)
+        for x in range(12, 21):  # cintura di cuoio, con la fibbia
+            put(im, x, t + 24, C["g"] if x in (15, 16) else (120, 72, 40) if x < 17 else (84, 48, 28))
+            put(im, x, t + 25, C["G"] if x in (15, 16) else C["k"])
+        for x in range(13, 20):  # e il drappo sotto
+            for y in (t + 26, t + 27):
+                if im.getpixel((x, min(31, y)))[3]:
+                    put(im, x, y, keys[3 if x < 16 else 2 if x < 18 else 1])
+        t = t0
     stamp(im, FUR, 16, t + 15)
+    # Via le corna: al loro posto la testa del lupo.
+    for y in range(0, t + 5):
+        for x in range(8 if people != "winged" else 13, 24):
+            im.putpixel((x, y), (0, 0, 0, 0))
     if f in FRONT:
-        for x in (14, 18):
-            im.putpixel((x, t + 10), C["r"] + (255,))
-        stamp(im, AXE, 25, t + 14 if f != 4 else t + 10)
+        stamp(im, BEARD, 18, t + 15)
+        stamp(im, WOLF, 17, max(6, t + 6))
     else:
-        stamp(im, AXE, 25, t + 12)
+        stamp(im, WOLF_BACK, 16, max(6, t + 7))
+    if f == 4:  # il colpo: l'ascia passa davanti
+        staff(im, f, people, AXE, 24, t + 22, up=6)
+    else:
+        staff(im, f, people, AXE, 6 if f in FRONT else 25, t + 19, up=7, ground=t + 27)
 
 
 def engineer(im, f, people, keys):
@@ -302,51 +510,82 @@ def engineer(im, f, people, keys):
     def fn(x, y, h, s, v, key):
         if key:
             return None
-        if y < t + 9 and 0.45 < h < 0.62 and s > 0.25 and v > (0.85 if people == "undine" else 0.5):
-            return C["Y"] if v < 0.95 else C["y"]
-        if people == "human" and (y < t + 7 or f in BACK and y < t + 12) and h < 0.12 and s > 0.4 and v < 0.7:
-            return rgb(0.055, 0.82, v * 1.35)
+        if f != KO and is_goggle(people, x, y, h, s, v, t):
+            return (100, 228, 184) if v < 0.95 else (214, 255, 236)  # lenti verdi
+        if people in ("human", "winged") and (y < t + 7 or f in BACK and y < t + 12) and h < 0.12 and s > 0.4 and v < 0.7:
+            return rgb(0.045, 0.78, v * 1.12) if people == "human" else rgb(0.115, 0.68, min(1, v * 1.75))
         return None
 
     recolour(im, fn, keys)
     if f == KO:
         return
+    x, y = hand(people, f)
     if f in FRONT:
-        stamp(im, BOILER, 7, t + 13, behind=True)
-        stamp(im, WRENCH, 25, t + 15 if f != 4 else t + 11)
-        if people != "stonekin":
-            stamp(im, ["kkkkkkkk", "kbooooOk", "kkkkkkkk"], 16, t + 21)
+        stamp(im, BOILER, 6, t + 14, behind=True)
+        px, py = 5, t + 7
     else:
         stamp(im, BOILER, 16, t + 15)
-        stamp(im, WRENCH, 26, t + 14)
+        px, py = 14, t + 8
+    for i, (dx, dy) in enumerate(((0, 0), (-1, -2), (1, -3 - f % 2))):  # sbuffi
+        for ex, ey, c in ((0, 0, "w"), (1, 0, "s"), (0, 1, "s"), (1, 1, "S")):
+            q = (px + dx + ex, py - 1 + dy + ey - f % 2)
+            if 0 <= q[0] < CELL and 0 <= q[1] < CELL and not im.getpixel(q)[3]:
+                put(im, *q, C[c])
+    if f in FRONT and people != "stonekin":
+        stamp(im, ["kkkkkkkk", "kbosooSk", "kkkkkkkk"], 16, t + 21)
+    if f == 4:
+        x, y = x + 2, y - 1
+    stamp(im, WRENCH, min(28, x + 1), y - 5)
+    fist(im, min(28, x + 1), y, people, [(164, 106, 62), (104, 62, 36)])
+
+
+STORM = {"human": [(84, 92, 136), (140, 152, 192), (188, 200, 228), (228, 236, 250), (255, 255, 255)], "sylvan": [(84, 78, 34), (128, 120, 48), (172, 162, 72), (212, 204, 112), (244, 238, 168)],
+         "stonekin": [(20, 60, 140), (44, 116, 208), (92, 176, 244), (164, 224, 252), (255, 255, 255)], "winged": [(84, 90, 120), (136, 144, 172), (184, 192, 212), (224, 230, 240), (255, 255, 255)],
+         "undine": [(60, 120, 128), (108, 172, 172), (156, 216, 208), (204, 244, 232), (255, 255, 255)]}
 
 
 def stormcaller(im, f, people, keys):
+    if f != KO and people == "human":
+        lower_head(im, f, 3, 4)
     t = top_of(im)
-    orb = spot(im, lambda h, s, v: 0.45 < h < 0.62 and s > 0.12 and v > 0.85, (0, 0, CELL, 24), True) if f != KO else None
+    ramp = STORM[people]
 
     def fn(x, y, h, s, v, key):
         if key:
             return None
-        if 0.45 < h < 0.62 and s > 0.12 and v > 0.7:
-            return rgb(0.15, 0.7, v)
-        if h < 0.12 and s > 0.45 and v < 0.62:
-            return rgb(0.62, 0.28, v * 0.95)  # cuoio -> grigio tempesta
-        if 0.08 < h < 0.17 and s > 0.5 and v > 0.6:
-            return rgb(0.15, 0.85, 1.0)
+        hairy = {"human": is_brown(h, s, v), "winged": is_brown(h, s, v), "sylvan": 0.2 < h < 0.42 and s > 0.3, "undine": 0.4 < h < 0.56 and v < 0.75, "stonekin": False}[people]
+        if hairy and (y < t + 13 if f != KO else x < 13):
+            return tone(ramp, v, 0.10, 0.75)
+        if y >= t + 13 and h < 0.12 and s > 0.45 and v < 0.62:
+            return rgb(0.64, 0.34, v * 0.95)  # cuoio -> grigio tempesta
+        if y >= t + 13 and (0.2 < h < 0.45 or 0.8 < h < 0.95) and s > 0.3:
+            return rgb(0.14, 0.75, max(0.7, v))
         return None
 
     recolour(im, fn, keys)
     if f == KO:
         return
-    x, y = orb if orb else (26, t + 9)
-    if f == 4:
-        x, y = 26, t + 11
-    stamp(im, BOLT, max(4, min(27, x)), max(5, y))
-    for dx, dy in ((-6, -3), (5, -5), (6, 4), (-5, 5)):
-        q = (x + dx - f % 2, y + dy + f % 3)
-        if 0 <= q[0] < CELL and 0 <= q[1] < CELL and not im.getpixel(q)[3]:
-            im.putpixel(q, C["y"] + (255,))
+    # Chioma ritta: ciocche all'indietro e in alto, frangia sugli occhi.
+    xs = [x for x in range(9, 24) if im.getpixel((x, t + 6))[3]]
+    if people == "winged":
+        xs = [x for x in xs if 10 <= x <= 22]
+    x0, w = xs[0], xs[-1] - xs[0]
+    sway = 0.03 * (f % 2)
+    if f in FRONT:
+        sp = [([(.30, .60), (.04, .58), (-.26, .78 + sway)], [.30, .22, .05]), ([(.32, .44), (0, .28), (-.34, .34 - sway)], [.32, .25, .05]), ([(.40, .36), (.12, .06), (-.14, -.12 - sway)], [.34, .26, .05]),
+              ([(.55, .34), (.42, .02), (.30, -.24 + sway)], [.34, .26, .05]), ([(.68, .34), (.72, .04), (.70, -.20 - sway)], [.32, .24, .05]), ([(.80, .38), (.96, .16), (1.08, -.06)], [.26, .20, .05]),
+              ([(.24, .34), (.12, .52), (.10, .80)], [.24, .18, .06]), ([(.46, .30), (.40, .44), (.36, .58)], [.26, .20, .06]), ([(.68, .30), (.66, .42), (.62, .55)], [.24, .18, .06]), ([(.88, .34), (.94, .46), (.94, .60)], [.18, .13, .06])]
+    else:
+        sp = [([(.30, .70), (.02, .74), (-.24, .92 + sway)], [.36, .26, .05]), ([(.30, .50), (0, .40), (-.32, .44)], [.38, .28, .05]), ([(.36, .40), (.12, .10), (-.12, -.10 - sway)], [.38, .28, .05]), ([(.52, .40), (.46, .04), (.40, -.22 + sway)], [.38, .28, .05]),
+              ([(.68, .42), (.80, .08), (.92, -.14)], [.36, .26, .05]), ([(.74, .54), (1.02, .40), (1.26, .42)], [.34, .26, .05]), ([(.70, .70), (.98, .74), (1.16, .94 - sway)], [.34, .24, .05]),
+              ([(.40, .56), (.36, .88), (.34, 1.14)], [.44, .32, .06]), ([(.62, .56), (.64, .86), (.66, 1.08)], [.42, .30, .06])]
+    crown(im, f, people, ramp, sp, (x0, max(2.4, t - 0.6), w, 9.6 if f in FRONT else 12.5))
+    x, y = hand(people, f)
+    staff(im, f, people, FORK, max(24, x + 1), y, up=11)
+    for i, (dx, dy) in enumerate(((-5, -13), (4, -9), (3, -17), (-4, -6))):  # scintille
+        q = (max(24, x + 1) + dx, y + dy + (f + i) % 3)
+        if (f + i) % 2 == 0 and 0 <= q[0] < CELL and 0 <= q[1] < CELL and not im.getpixel(q)[3]:
+            put(im, *q, C["y"])
 
 
 def oracle(im, f, people, keys):
@@ -367,15 +606,17 @@ def oracle(im, f, people, keys):
     if f == KO:
         return
     if f in FRONT:
-        # Benda sugli occhi, con l'occhio dipinto.
-        for x in range(12, 21):
-            for y, c in ((t + 9, "g"), (t + 10, "G")):
-                p = im.getpixel((x, y))
-                if p[3] and sum(p[:3]) > 90:
-                    im.putpixel((x, y), C[c] + (255,))
-        im.putpixel((16, t + 9), C["U"] + (255,))
-        im.putpixel((16, t + 10), C["U"] + (255,))
-    stamp(im, EYE, 26, t + 9 + (f % 2))
+        # Benda viola sugli occhi, con l'occhio d'oro, e il capo che scende.
+        xs = [x for x in range(11, 23) if im.getpixel((x, t + 10))[3] and sum(im.getpixel((x, t + 10))[:3]) > 90]
+        for x in xs:
+            put(im, x, t + 9, C["v"] if x < 17 else C["V"])
+            put(im, x, t + 10, C["V"] if x < 17 else C["U"])
+        for x, y, c in ((16, 9, "g"), (17, 9, "w"), (18, 9, "g"), (17, 10, "g")):
+            put(im, x, t + y, C[c])
+        put(im, 16, t + 2, C["g"])  # mezzaluna sul cappuccio
+        put(im, 15, t + 3, C["g"])
+        put(im, 16, t + 4, C["G"])
+    staff(im, f, people, EYE, 25, t + 18, [(240, 190, 90), (170, 110, 48)])
 
 
 RECIPES = {"ascetic": ascetic, "necromancer": necromancer, "chronomancer": chronomancer, "bladedancer": bladedancer,
@@ -391,321 +632,3 @@ def transform(cls: str, row: Image.Image, people: str, key_colours) -> Image.Ima
         RECIPES[cls](cell, f, people, keys)
         out.paste(cell, (f * CELL, 0))
     return out
-
-
-# ------------------------------------------------------------------ ritratti 64x64
-
-P = 64
-INK = (10, 8, 22, 255)
-
-
-def _bg(im):
-    """Maschera dello sfondo: blu notte collegato ai bordi."""
-    from collections import deque
-
-    ref = im.getpixel((62, 3))
-    seen, q = set(), deque()
-    for i in range(P):
-        q.extend([(i, 0), (0, i), (P - 1, i)])
-    while q:
-        x, y = q.popleft()
-        if (x, y) in seen or not (0 <= x < P and 0 <= y < P):
-            continue
-        p = im.getpixel((x, y))
-        if sum(abs(p[i] - ref[i]) for i in range(3)) > 40:
-            continue
-        seen.add((x, y))
-        q.extend([(x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)])
-    return seen
-
-
-def _paint(im, fn, box=(0, 0, P, P)):
-    px = im.load()
-    for y in range(box[1], box[3]):
-        for x in range(box[0], box[2]):
-            c = fn(x, y, *hsv(px[x, y][:3]))
-            if c:
-                px[x, y] = tuple(c[:3]) + (255,)
-
-
-def _ball(im, cx, cy, r, shades):
-    """Sfera ombreggiata: `shades` dal più scuro al più chiaro."""
-    for y in range(P):
-        for x in range(P):
-            d = math.hypot(x - cx, y - cy)
-            if d <= r + 0.4:
-                if d > r - 0.7:
-                    im.putpixel((x, y), INK)
-                else:
-                    k = 0.62 - ((x - cx) + (y - cy)) / (3.0 * r)
-                    im.putpixel((x, y), shades[max(0, min(len(shades) - 1, int(k * len(shades))))] + (255,))
-
-
-def _clock(im, cx, cy, r):
-    _ball(im, cx, cy, r, [C["d"], C["G"], C["G"], C["g"], C["y"]])
-    for y in range(P):
-        for x in range(P):
-            d = math.hypot(x - cx, y - cy)
-            if d <= r - 2.2:
-                im.putpixel((x, y), (C["w"] if (x + y) < cx + cy + 3 else C["i"]) + (255,))
-    for i in range(12):
-        k = math.radians(i * 30)
-        im.putpixel((round(cx + (r - 2.6) * math.cos(k)), round(cy + (r - 2.6) * math.sin(k))), C["b"] + (255,))
-    for i in range(int(r - 3)):
-        im.putpixel((round(cx), round(cy - i)), INK)
-    for i in range(int(r - 4)):
-        im.putpixel((round(cx + i), round(cy + i * 0.4)), C["R"] + (255,))
-
-
-def _line(im, a, b, c, only=None):
-    n = int(max(abs(a[0] - b[0]), abs(a[1] - b[1]))) or 1
-    for i in range(n + 1):
-        q = (round(a[0] + (b[0] - a[0]) * i / n), round(a[1] + (b[1] - a[1]) * i / n))
-        if 0 <= q[0] < P and 0 <= q[1] < P and (only is None or q in only):
-            im.putpixel(q, tuple(c[:3]) + (255,))
-
-
-def _poly(im, pts, shade):
-    """Poligono con contorno scuro; `shade(x, y)` dà il colore interno."""
-    from PIL import ImageDraw
-
-    m = Image.new("L", im.size, 0)
-    ImageDraw.Draw(m).polygon(pts, fill=255)
-    inside = {(x, y) for y in range(P) for x in range(P) if m.getpixel((x, y))}
-    for x, y in inside:
-        edge = any((x + dx, y + dy) not in inside for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)))
-        im.putpixel((x, y), INK if edge else tuple(shade(x, y)[:3]) + (255,))
-
-
-BIG_SKULL = [
-    "....kkkkkkk....", "..kkwwwwwiikk..", ".kwwwwwwwwiiIk.", ".kwwwwwwwwiiIk.", "kwwwwwwwwwwiiIk", "kwkkkwwwkkkwiIk", "kwkeekwkeekwiIk",
-    "kwkeekwkeekwiIk", "kwwkkwkwkkwwiIk", ".kwwwwkkwwwwIk.", "..kwwwwwwwiIk..", "...kwkwkwkik...", "...kwkwkwkik...", "....kkkkkkk....",
-]
-
-
-def p_ascetic(im):
-    saffron = [(104, 40, 18), (160, 70, 22), (206, 100, 28), (242, 150, 44), (255, 200, 100)]
-
-    def fn(x, y, h, s, v):
-        if y < 34 and 0.55 < h < 0.72 and s > 0.4 and v > 0.4 and x < 32:
-            return rgb(0.99, 0.85, v)
-        if h < 0.12 and s > 0.35 and v < 0.62 and y < 36:
-            return rgb(0.64, 0.28, v * 0.6)
-        if y > 38 and 0.55 < h < 0.70 and s > 0.6 and v > 0.3 and (x > 38 or x < 13):
-            return saffron[min(4, int(v * 5.2))]
-        return None
-
-    _paint(im, fn, (3, 3, 61, 64))
-    _poly(im, [(24, 47), (50, 46), (52, 64), (22, 64)], lambda x, y: saffron[(x * 2 + y) // 5 % 4 + (1 if x < 36 else 0)])
-    beads = [(14, 38), (15, 43), (17, 48), (21, 52), (26, 55), (32, 56), (38, 55), (43, 51), (46, 46), (47, 41)]
-    for i, (x, y) in enumerate(beads):
-        big = i == 5
-        _ball(im, x, y, 4.2 if big else 2.7, [C["R"], C["r"], (255, 150, 120)] if big else [C["n"], C["b"], (190, 130, 80)])
-
-
-def p_necromancer(im):
-    bg = _bg(im)
-
-    def fn(x, y, h, s, v):
-        if (x, y) in bg:
-            return None
-        if 40 <= x and y < 34 and 0.18 < h < 0.42 and s > 0.3:
-            return rgb(0.38, s * 0.9, v * 1.1)
-        if 41 <= x <= 52 and 44 <= y <= 60 and h < 0.09 and v > 0.5:  # la mano
-            return rgb(0.28, 0.14, v * 0.88)
-        if 8 < x < 30 and 13 < y < 42 and h < 0.09 and v > 0.66 and not (s > 0.5 and x < 11):
-            return rgb(0.28, 0.14 + 0.1 * (v < 0.9), v * 0.92)
-        if 0.02 < h < 0.13 and s > 0.35 and v < 0.62:
-            if x < 36 and 10 < y < 44:
-                return rgb(0.70, 0.10, v * 1.6)
-            return rgb(0.76, 0.40, v * 0.72)
-        if 0.05 < h < 0.13 and s > 0.4 and v >= 0.62 and y > 30:
-            return rgb(0.33, 0.45, v * 0.8)
-        if 0.2 < h < 0.42 and s > 0.4 and v > 0.4:
-            return C["e"]
-        return None
-
-    _paint(im, fn)
-    stamp(im, BIG_SKULL, 53, 15)
-    for x, y in ((45, 6), (60, 5), (44, 25), (61, 27), (50, 2)):
-        for dx, dy, c in ((0, 0, "e"), (0, -1, "E"), (0, 1, "E"), (0, -2, "F")):
-            if (x + dx, y + dy) in bg:
-                im.putpixel((x + dx, y + dy), C[c] + (255,))
-
-
-def p_chronomancer(im):
-    bg = _bg(im)
-    cx, cy = 34, 26
-    for (x, y) in bg:
-        d, a = math.hypot(x - cx, y - cy), math.degrees(math.atan2(y - cy, x - cx)) % 360
-        if 23 <= d <= 29:
-            tooth = d > 27 and (a % 20) < 9
-            if 24 <= d <= 27 or tooth:
-                near = abs((a % 30) - 15) > 13
-                c = C["w"] if near and d < 26 else (C["G"] if d < 25 or tooth else C["g"])
-                im.putpixel((x, y), tuple(int(v * 0.72) for v in c) + (255,))
-            elif d < 24:
-                im.putpixel((x, y), INK)
-    _clock(im, 10, 17, 8.4)
-
-
-def p_bladedancer(im):
-    bg = _bg(im)
-
-    def fn(x, y, h, s, v):
-        if (x, y) in bg:
-            return None
-        if x > 15 and y < 33 and 0.55 < h < 0.75 and 0.15 < s < 0.62 and v < 0.62:
-            return rgb(0.965, 0.78, v * 1.55)
-        if x < 22 and y < 44 and 0.45 < h < 0.62 and s > 0.15:
-            return rgb(0.92, s * 0.75, v)
-        if x > 42 and s < 0.25 and v > 0.3:
-            return rgb(0.11, 0.55, v * 1.05)
-        if y > 34 and 0.55 < h < 0.75 and s < 0.6 and v < 0.4:
-            return rgb(0.90, 0.6, v * 1.7)
-        return None
-
-    _paint(im, fn)
-    for x, y in ((52, 8), (58, 16), (54, 24), (48, 4), (60, 28), (20, 6), (61, 6)):
-        for dx, dy, c in ((0, 0, "p"), (1, 0, "P"), (0, 1, "P"), (-1, 0, "Q")):
-            if (x + dx, y + dy) in bg:
-                im.putpixel((x + dx, y + dy), C[c] + (255,))
-    _ball(im, 43, 28, 1.8, [C["G"], C["g"], C["y"]])
-
-
-def p_berserker(im):
-    bg = _bg(im)
-
-    def fn(x, y, h, s, v):
-        if (x, y) in bg or s > 0.35 or x < 16 and y > 20:
-            return None
-        if 20 < x < 36 and 17 < y < 23:
-            return None
-        if y < 16 and (x < 23 or x > 40):
-            return None
-        if y < 38 and x < 44:
-            return rgb(0.10, 0.28, min(1.0, v * 1.35 + 0.05))
-        return rgb(0.06, 0.55, min(0.8, v * 0.95))
-
-    _paint(im, fn)
-    for x, y in ((23, 21), (24, 21), (29, 21), (30, 21)):
-        im.putpixel((x, y), C["y"] + (255,))
-    for x, y in ((22, 21), (25, 21), (28, 21), (31, 21), (23, 20), (24, 22), (29, 22), (30, 20)):
-        im.putpixel((x, y), C["r"] + (255,))
-    for i in range(7):  # tre graffi rossi sull'elmo
-        for k in range(3):
-            q = (33 + k * 3 - i // 2, 5 + i + k)
-            if q not in bg:
-                im.putpixel(q, (C["R"] if i in (0, 6) else C["r"]) + (255,))
-    # Pelliccia sulle spalle.
-    for x in range(17, 62):
-        top = 36 + (x * 7 % 5) + (abs(x - 30) // 10)
-        for y in range(top, top + 7 - (x * 3 % 3)):
-            k = (x * 5 + y * 3) % 7
-            im.putpixel((x, min(63, y)), (INK[:3] if y == top else C["i"] if k == 0 else C["b"] if k < 4 else C["n"]) + (255,))
-    # Ascia a due tagli davanti allo scudo.
-    _poly(im, [(50, 12), (54, 12), (54, 64), (50, 64)], lambda x, y: C["o"] if y % 9 < 2 else (C["b"] if x < 52 else C["n"]))
-    steel = [C["D"], C["S"], C["s"], (250, 252, 255)]
-    _poly(im, [(50, 18), (44, 12), (38, 14), (35, 23), (38, 33), (44, 35), (50, 28)],
-          lambda x, y: steel[3 if x < 39 else 2 if x < 43 else 1 if (x + y) % 9 else 0])
-    _poly(im, [(54, 18), (59, 12), (63, 14), (63, 33), (59, 35), (54, 28)],
-          lambda x, y: steel[2 if x > 60 else 1 if x > 57 else 0])
-
-
-def p_engineer(im):
-    bg = _bg(im)
-
-    def gear(cx, cy, r, n):
-        for (x, y) in bg:
-            d, a = math.hypot(x - cx, y - cy), math.degrees(math.atan2(y - cy, x - cx)) % 360
-            if r * 0.45 < d < r or (d < r + 3 and (a * n / 360) % 1 < 0.5 and d >= r):
-                im.putpixel((x, y), tuple(int(v * (0.72 if d > r - 1 or d < r * 0.45 + 1.2 else 0.5) * (1.12 if x + y < cx + cy else 0.9)) for v in C["G"]) + (255,))
-
-    gear(56, 12, 9, 9)
-    gear(4, 26, 7, 8)
-
-    def fn(x, y, h, s, v):
-        if (x, y) in bg:
-            return None
-        if y < 14 and x < 32 and 0.52 < h < 0.72 and s > 0.35 and v > 0.3:
-            return rgb(0.13, 0.75, min(1.0, v * 1.35))
-        if y < 36 and h < 0.12 and s > 0.4 and v < 0.6:
-            return rgb(0.05, 0.85, v * 1.45)
-        return None
-
-    _paint(im, fn)
-    for x, y in ((19, 28), (20, 29), (18, 29), (28, 29), (29, 28)):
-        im.putpixel((x, y), (150, 100, 90, 255))
-    steel = [C["D"], C["S"], C["s"], (250, 252, 255)]
-    _poly(im, [(4, 34), (9, 34), (10, 64), (4, 64)], lambda x, y: steel[2 if x < 7 else 1])
-    _poly(im, [(1, 20), (4, 18), (4, 25), (9, 25), (9, 18), (12, 20), (13, 28), (10, 34), (3, 34), (0, 28)],
-          lambda x, y: steel[3 if x < 4 else 2 if x < 8 else 1])
-    _poly(im, [(3, 48), (11, 48), (11, 64), (3, 64)], lambda x, y: C["r"] if x < 8 else C["R"])
-
-
-def p_stormcaller(im):
-    bg = _bg(im)
-    for (x, y) in bg:  # nembi
-        k = math.sin(x * 0.22 + 1.0) * 4 + math.sin(x * 0.5) * 2 + 12
-        if y < k:
-            shade = 0.26 + 0.05 * int(y / 4) + 0.10 * (y > k - 2) - 0.05 * (y > k - 4 and (x + y) % 2)
-            im.putpixel((x, y), rgb(0.66, 0.28, shade) + (255,))
-    for pts in ([(58, 12), (54, 20), (58, 21), (52, 33)], [(20, 10), (17, 15), (20, 16), (15, 23)]):
-        for a, b in zip(pts, pts[1:]):
-            _line(im, a, b, C["y"], bg)
-            _line(im, (a[0] + 1, a[1]), (b[0] + 1, b[1]), C["Y"], bg)
-
-    def fn(x, y, h, s, v):
-        if (x, y) in bg:
-            return None
-        if x < 14 and y < 31 and 0.5 < h < 0.68 and s > 0.2:
-            return rgb(0.15, 0.75, v)
-        if 14 < x < 46 and 16 < y < 42 and h < 0.12 and s > 0.15 and v < 0.62:
-            return rgb(0.60, 0.10, min(1.0, v * 1.9))
-        if 0.05 < h < 0.14 and s > 0.4 and v > 0.7:
-            return rgb(0.14, 0.75, 1.0)
-        return None
-
-    _paint(im, fn)
-    _poly(im, [(9, 6), (15, 6), (10, 15), (15, 15), (3, 32), (7, 20), (2, 20)], lambda x, y: C["w"] if x + y // 3 < 11 else C["y"] if x < 10 else C["Y"])
-
-
-def p_oracle(im):
-    bg = _bg(im)
-
-    def fn(x, y, h, s, v):
-        if (x, y) in bg:
-            return None
-        if s < 0.2 and v > 0.4 and not (10 < x < 34 and 12 < y < 44):
-            return rgb(0.74, 0.42 - 0.30 * max(0.0, v - 0.5) / 0.5, v)
-        return None
-
-    _paint(im, fn)
-    for x in range(13, 33):  # benda con l'occhio ricamato
-        y0 = 20 + (x - 13) // 9
-        for y in range(y0, y0 + 6):
-            c = INK[:3] if y in (y0, y0 + 5) else C["V"] if (x + y) % 5 else C["U"]
-            im.putpixel((x, y), c + (255,))
-    for x, y, c in ((21, 23, "g"), (22, 22, "g"), (23, 22, "g"), (24, 23, "g"), (22, 24, "g"), (23, 24, "g"), (22, 23, "w"), (23, 23, "U")):
-        im.putpixel((x, y), C[c] + (255,))
-    _ball(im, 53, 20, 9.4, [C["U"], C["V"], C["V"], C["v"], C["w"]])
-    for y in range(P):
-        for x in range(P):
-            k = ((x - 53) / 7.0) ** 2 + ((y - 20) / 4.2) ** 2
-            if k <= 1.0:
-                d = math.hypot(x - 53, y - 20)
-                im.putpixel((x, y), (INK[:3] if k > 0.78 or d < 1.5 else C["g"] if d < 3.4 else C["w"]) + (255,))
-    for x, y in ((6, 8), (4, 22), (46, 5), (60, 38), (9, 34), (40, 2)):
-        for dx, dy, c in ((0, 0, "w"), (1, 0, "g"), (-1, 0, "g"), (0, 1, "g"), (0, -1, "g")):
-            if (x + dx, y + dy) in bg:
-                im.putpixel((x + dx, y + dy), C[c] + (255,))
-
-
-FACES = {"ascetic": p_ascetic, "necromancer": p_necromancer, "chronomancer": p_chronomancer, "bladedancer": p_bladedancer,
-         "berserker": p_berserker, "engineer": p_engineer, "stormcaller": p_stormcaller, "oracle": p_oracle}
-
-
-def portrait(cls: str, parent: Image.Image) -> Image.Image:
-    im = parent.convert("RGBA").copy()
-    FACES[cls](im)
-    return im
