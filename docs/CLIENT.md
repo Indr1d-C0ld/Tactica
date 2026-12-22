@@ -130,6 +130,8 @@ Il pacchetto Windows è stato provato con Wine, offline e contro un server local
   - **Admin** (solo amministratori): panoramica del server, utenti (ricerca, sospensione, monete, password, disconnessione, ruolo), connessioni aperte, ultime partite, tornei (annullamento, assegnazione di un incontro, proroga e applicazione delle scadenze), impostazioni di gioco, chiusura anticipata della stagione, backup e registro delle azioni.
   - **Avvisi:** sotto l'intestazione compaiono il messaggio del giorno e l'avviso di manutenzione.
   - **Account** (pulsante in alto): cambio della password (le altre sessioni si chiudono) e cancellazione dell'account, con password e conferma.
+- **Rientro in partita:** se la connessione cade durante una battaglia compare un avviso e il client riprova ogni 3 secondi finché non rientra; se si chiude il gioco, al prossimo accesso la partita in corso si riapre da sola.
+- **Pannello di battaglia:** abilità e consumabili scorrono; «Fine turno», le direzioni, «Mossa IA» e «Abbandona» (con conferma) restano sempre visibili in fondo. Quando le cure si affievoliscono, la barra in alto ne mostra la percentuale.
 - **Versione:** il client manda al server la sua versione di compatibilità (mostrata nella schermata d'accesso); se il server ne richiede un'altra, l'accesso spiega di scaricare l'ultima versione.
 
 ![Statistiche](img/statistiche_profilo.png)
@@ -173,6 +175,8 @@ Argomenti dopo `--`:
 | `--mode=war --role=host` oppure `--role=guest`, `--clan=SIGLA --enemy=SIGLA` | guerra fra clan: ognuno fonda il proprio clan; l'host dichiara guerra e il guest accetta |
 | `--shots=CARTELLA` | salva schermate dei momenti salienti |
 | `--test-mouse` | con `--autoplay`: spinge nella finestra un passaggio e un clic del mouse su una casella raggiungibile e visibile, ed esce con 0 se la casella si evidenzia e l'unità ci va (1 altrimenti). Funziona anche senza schermo (`--headless`) |
+| `--test-panel` | con `--autoplay --offline`: chiude otto turni con clic veri su «Fine turno» e su una direzione, senza muoversi né agire, metà delle volte col pannello pieno; esce con 1 se un pulsante è fuori dallo schermo |
+| `--test-reconnect` | con `--autoplay --server=URL`: a metà partita fa cadere la connessione, rientra e finisce la partita; scrive `RIENTRO turno A -> B` |
 
 In modalità online, se il roster è vuoto il client:
 

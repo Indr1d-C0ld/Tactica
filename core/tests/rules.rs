@@ -824,3 +824,69 @@ mod movement {
         }
     }
 }
+
+// ------------------------------------------------------------ battaglie lunghe
+
+#[test]
+fn healing_fades_in_long_battles() {
+    let (b, _) = Battle::new(&setup(3));
+    let at = |turn: u32| {
+        let mut s = b.snapshot();
+        s.turn = turn;
+        Battle::from_snapshot(s)
+    };
+    // Otto unità: cure piene per 8 giri (64 turni), poi 8 punti in meno a giro.
+    assert_eq!(b.units.len(), 8);
+    assert_eq!(at(1).healing_pct(), 100);
+    assert_eq!(at(64).healing_pct(), 100);
+    assert_eq!(at(72).healing_pct(), 92);
+    assert_eq!(at(400).healing_pct(), 25, "mai sotto il minimo");
+    // L'anteprima di una cura ne tiene conto.
+    let healer = b
+        .units
+        .iter()
+        .position(|u| u.class == Class::Mender)
+        .unwrap();
+    let pos = b.units[healer].pos;
+    let heal = |b: &Battle| {
+        b.outcomes(healer, pos, AbilityId::Mend, pos)
+            .iter()
+            .find(|o| o.target == healer)
+            .unwrap()
+            .amount
+    };
+    let (full, tired) = (heal(&at(1)), heal(&at(400)));
+    assert_eq!(tired, full / 4);
+}
+
+/// Con le cure sempre piene, al livello 30 circa una battaglia su sei finiva
+/// in pareggio per esaurimento dei turni.
+#[test]
+fn healers_do_not_stall_high_level_battles() {
+    let draws: usize = (0..8u64)
+        .map(|k| {
+            std::thread::spawn(move || {
+                (k * 8..k * 8 + 8)
+                    .filter(|&seed| {
+                        let mut units = presets::demo_party(0, 30, [""; 4]);
+                        units.extend(presets::demo_party(1, 30, [""; 4]));
+                        let (mut b, _) = Battle::new(&BattleSetup {
+                            seed,
+                            map: None,
+                            units,
+                            statutes: 2,
+                            objective: Default::default(),
+                            loot: Default::default(),
+                        });
+                        ai::autoplay(&mut b, 10_000);
+                        !matches!(b.winner(), Some(Some(_)))
+                    })
+                    .count()
+            })
+        })
+        .collect::<Vec<_>>()
+        .into_iter()
+        .map(|h| h.join().unwrap())
+        .sum();
+    assert!(draws <= 3, "{draws} pareggi su 64");
+}

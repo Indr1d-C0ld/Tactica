@@ -448,6 +448,14 @@ impl TacticaEngine {
             .map_or(GString::new(), |b| gs(b.map.biome.name()))
     }
 
+    /// Efficacia percentuale delle cure (cala nelle battaglie lunghe).
+    #[func]
+    fn healing_pct(&self) -> i64 {
+        self.battle
+            .as_ref()
+            .map_or(100, |b| i64::from(b.healing_pct()))
+    }
+
     /// Versione di compatibilità con il server (regole.protocollo).
     #[func]
     fn compat_version() -> GString {

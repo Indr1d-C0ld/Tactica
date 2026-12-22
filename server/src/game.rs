@@ -6,6 +6,8 @@
 //! più giocatori umani (missioni cooperative): il server accetta un'azione solo
 //! da chi controlla l'unità di turno.
 
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -16,13 +18,19 @@ use tokio::time::{Instant, sleep, timeout_at};
 
 use crate::AppState;
 use crate::db::now;
-use crate::lobby::{Entrant, ToConn};
+use crate::lobby::{ConnTx, Entrant, ToConn};
 use crate::protocol::{Mode, ServerMsg};
 use crate::stats;
 use crate::wars::{self, WarInfo};
 
+/// Partite in corso: account -> canale di input e posto.
+pub type LiveSeats = Arc<Mutex<HashMap<i64, (mpsc::Sender<MatchInput>, usize)>>>;
+
 pub struct MatchInput {
     pub seat: usize,
+    /// Connessione da cui arriva: dopo un rientro, i messaggi rimasti indietro
+    /// dalla connessione vecchia non contano più.
+    pub conn_id: u64,
     pub kind: InputKind,
 }
 
@@ -31,6 +39,18 @@ pub enum InputKind {
     /// Il giocatore abbandona: resa in PvE/PvP, passaggio all'IA in cooperativa.
     Leave,
     Disconnected,
+    /// Lo stesso giocatore si è ricollegato: riprende il suo posto.
+    Rejoined(ConnTx),
+}
+
+/// Presenza di un giocatore in partita.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Link {
+    Here,
+    /// Connessione persa: il posto lo aspetta (vedi `resume_secs`).
+    Away(Instant),
+    /// Posto dell'IA, o giocatore che ha abbandonato.
+    Gone,
 }
 
 pub enum Seat {
@@ -43,7 +63,7 @@ pub struct Player {
     pub entrant: Option<Entrant>,
     pub team: u8,
     pub units: Vec<usize>,
-    pub connected: bool,
+    pub link: Link,
 }
 
 impl Player {
@@ -117,7 +137,11 @@ pub fn start_match(state: AppState, mode: Mode, seats: [Seat; 2]) {
             Seat::Ai => None,
         };
         players.push(Player {
-            connected: entrant.is_some(),
+            link: if entrant.is_some() {
+                Link::Here
+            } else {
+                Link::Gone
+            },
             entrant,
             team,
             units: (start..units.len()).collect(),
@@ -166,7 +190,7 @@ pub fn start_mission(state: AppState, members: Vec<Entrant>, difficulty: u8) {
         players.push(Player {
             team: 0,
             units: (start..allies.len()).collect(),
-            connected: true,
+            link: Link::Here,
             entrant: Some(e),
         });
     }
@@ -183,7 +207,7 @@ pub fn start_mission(state: AppState, members: Vec<Entrant>, difficulty: u8) {
         entrant: None,
         team: 1,
         units: (enemy_start..units.len()).collect(),
-        connected: false,
+        link: Link::Gone,
     });
     let info = MissionInfo {
         name: mission.name.clone(),
@@ -262,13 +286,13 @@ pub fn start_campaign(state: AppState, entrant: Entrant, key: &str) {
         Player {
             team: 0,
             units: (0..enemy_start).collect(),
-            connected: true,
+            link: Link::Here,
             entrant: Some(entrant),
         },
         Player {
             team: 1,
             units: (enemy_start..units.len()).collect(),
-            connected: false,
+            link: Link::Gone,
             entrant: None,
         },
     ];
@@ -323,7 +347,7 @@ pub fn start_war(state: AppState, info: WarInfo, sides: [Vec<Entrant>; 2]) {
             players.push(Player {
                 team: team as u8,
                 units: (start..units.len()).collect(),
-                connected: true,
+                link: Link::Here,
                 entrant: Some(e),
             });
         }
@@ -371,9 +395,11 @@ fn launch(
     let (tx, rx) = mpsc::channel(64);
     {
         let mut busy = state.busy.lock().unwrap();
+        let mut live = state.live.lock().unwrap();
         for (seat, p) in players.iter().enumerate() {
             if let Some(e) = p.human() {
                 busy.insert(e.account_id);
+                live.insert(e.account_id, (tx.clone(), seat));
                 let _ = e.conn.send(ToConn::Joined {
                     input: tx.clone(),
                     seat,
@@ -444,48 +470,49 @@ async fn run(
     let turn_time = Duration::from_secs(state.config.turn_secs);
     let ai_delay = Duration::from_millis(state.config.ai_delay_ms);
 
-    for p in &players {
-        if let Some(e) = p.human() {
-            let names = |same: bool| -> Vec<String> {
-                players
-                    .iter()
-                    .filter(|o| (o.team == p.team) == same)
-                    .filter_map(|o| o.human().map(|h| h.username.clone()))
-                    .filter(|n| n != &e.username)
-                    .collect()
-            };
-            let opponents = names(false);
-            e.send(ServerMsg::Matched {
-                mode,
-                team: p.team,
-                opponent: if opponents.is_empty() {
-                    "IA".to_string()
-                } else {
-                    opponents.join(", ")
-                },
-                allies: names(true),
-                mine: p.units.clone(),
-                mission: mission.clone(),
-                war: war.clone(),
-                snapshot: battle.snapshot(),
-            });
-        }
+    let table = Table {
+        mode,
+        mission,
+        war,
+        live: state.live.clone(),
+    };
+    for seat in 0..players.len() {
+        table.welcome(&players, seat, &battle);
     }
     update(&players, &battle, first);
 
     while !battle.is_over() {
         let active = battle.active_index().unwrap_or(0);
         let seat = owner_of(&players, active);
-        if !players[seat].connected {
+        // Il gioco è a turni: chi gioca da solo ha tutto il tempo che vuole.
+        // Il limite serve solo quando altri umani aspettano la mossa.
+        let humans = players.iter().filter(|p| p.human().is_some()).count();
+        let (limit, patience) = if humans > 1 {
+            (turn_time, turn_time)
+        } else {
+            (
+                Duration::from_secs(7 * 86_400),
+                Duration::from_secs(state.config.resume_secs),
+            )
+        };
+        let ai_plays = match players[seat].link {
+            Link::Here => false,
+            Link::Away(since) => since.elapsed() >= patience,
+            Link::Gone => true,
+        };
+        if ai_plays {
             if !ai_delay.is_zero() {
                 sleep(ai_delay).await;
             }
-            // Rese e disconnessioni arrivate nel frattempo vanno lette comunque.
+            // Rientri, rese e disconnessioni arrivati nel frattempo vanno letti comunque.
             while let Ok(input) = rx.try_recv() {
-                handle_input(mode, &mut battle, &mut actions, &mut players, None, input);
+                handle_input(&table, &mut battle, &mut actions, &mut players, None, input);
             }
             if battle.is_over() {
                 break;
+            }
+            if players[seat].link == Link::Here {
+                continue; // È appena rientrato: il turno è suo.
             }
             let ev = ai_turn(&mut battle, &mut actions);
             update(&players, &battle, ev);
@@ -493,32 +520,23 @@ async fn run(
         }
 
         let turn = battle.turn();
-        // Il gioco è a turni: chi gioca da solo ha tutto il tempo che vuole.
-        // Il limite serve solo quando altri umani aspettano la mossa.
-        let humans = players.iter().filter(|p| p.human().is_some()).count();
-        let limit = if humans > 1 {
-            turn_time
-        } else {
-            Duration::from_secs(7 * 86_400)
-        };
-        let deadline = Instant::now() + limit;
+        let turn_end = Instant::now() + limit;
         loop {
+            // Chi è assente ha pazienza limitata, ma mai più del suo turno.
+            let deadline = match players[seat].link {
+                Link::Away(since) => turn_end.min(since + patience),
+                _ => turn_end,
+            };
             match timeout_at(deadline, rx.recv()).await {
-                Err(_) => {
+                Err(_) | Ok(None) => {
                     // Tempo scaduto: l'IA conclude il turno al posto del giocatore.
                     let ev = ai_turn(&mut battle, &mut actions);
                     update(&players, &battle, ev);
                     break;
                 }
-                Ok(None) => {
-                    for p in &mut players {
-                        p.connected = false;
-                    }
-                    break;
-                }
                 Ok(Some(input)) => {
                     handle_input(
-                        mode,
+                        &table,
                         &mut battle,
                         &mut actions,
                         &mut players,
@@ -527,7 +545,7 @@ async fn run(
                     );
                 }
             }
-            if battle.is_over() || battle.turn() != turn || !players[seat].connected {
+            if battle.is_over() || battle.turn() != turn || players[seat].link == Link::Gone {
                 break;
             }
         }
@@ -548,8 +566,8 @@ async fn run(
         &roster_ids,
         started,
         state.config.season_days,
-        mission.as_ref(),
-        war.as_ref(),
+        table.mission.as_ref(),
+        table.war.as_ref(),
         {
             let st = state.settings.read().unwrap();
             stats::Rewards {
@@ -559,6 +577,19 @@ async fn run(
         },
     )
     .await;
+    // Da qui non si rientra più; chi ci ha provato durante il salvataggio riceve l'esito.
+    {
+        let mut live = state.live.lock().unwrap();
+        for a in &accounts {
+            live.remove(a);
+        }
+    }
+    rx.close();
+    while let Ok(input) = rx.try_recv() {
+        if let InputKind::Rejoined(_) = input.kind {
+            handle_input(&table, &mut battle, &mut actions, &mut players, None, input);
+        }
+    }
     match saved {
         Ok(saved) => {
             for (i, p) in players.iter().enumerate() {
@@ -608,10 +639,49 @@ async fn run(
     }
 }
 
+/// Quel che della partita non cambia, e serve per (ri)presentarla a un giocatore.
+struct Table {
+    mode: Mode,
+    mission: Option<MissionInfo>,
+    war: Option<WarInfo>,
+    live: LiveSeats,
+}
+
+impl Table {
+    /// Manda a un giocatore la presentazione della partita con lo stato attuale.
+    fn welcome(&self, players: &[Player], seat: usize, battle: &Battle) {
+        let p = &players[seat];
+        let Some(e) = p.human() else { return };
+        let names = |same: bool| -> Vec<String> {
+            players
+                .iter()
+                .filter(|o| (o.team == p.team) == same)
+                .filter_map(|o| o.human().map(|h| h.username.clone()))
+                .filter(|n| n != &e.username)
+                .collect()
+        };
+        let opponents = names(false);
+        e.send(ServerMsg::Matched {
+            mode: self.mode,
+            team: p.team,
+            opponent: if opponents.is_empty() {
+                "IA".to_string()
+            } else {
+                opponents.join(", ")
+            },
+            allies: names(true),
+            mine: p.units.clone(),
+            mission: self.mission.clone(),
+            war: self.war.clone(),
+            snapshot: battle.snapshot(),
+        });
+    }
+}
+
 /// Gestisce un input. `on_turn`: il giocatore che controlla l'unità di turno
 /// (se si sta aspettando un umano).
 fn handle_input(
-    mode: Mode,
+    table: &Table,
     battle: &mut Battle,
     actions: &mut Vec<Action>,
     players: &mut [Player],
@@ -622,6 +692,41 @@ fn handle_input(
     let Some(team) = players.get(seat).map(|p| p.team) else {
         return;
     };
+    // Riprende il posto: la connessione nuova sostituisce la vecchia.
+    if let InputKind::Rejoined(tx) = input.kind {
+        let p = &mut players[seat];
+        let gone = p.link == Link::Gone;
+        let Some(e) = p.entrant.as_mut() else { return };
+        if gone {
+            // Aveva abbandonato: non c'è più nulla da riprendere.
+            let _ = tx.send(ToConn::Msg(ServerMsg::Welcome {
+                username: e.username.clone(),
+                in_match: false,
+            }));
+            return;
+        }
+        if p.link == Link::Here {
+            e.send(ServerMsg::Replaced);
+        }
+        e.conn = tx;
+        e.conn_id = input.conn_id;
+        p.link = Link::Here;
+        if let Some((input, seat)) = table.live.lock().unwrap().get(&e.account_id) {
+            let _ = e.conn.send(ToConn::Joined {
+                input: input.clone(),
+                seat: *seat,
+                team,
+            });
+        }
+        table.welcome(players, seat, battle);
+        return;
+    }
+    if players[seat]
+        .human()
+        .is_none_or(|e| e.conn_id != input.conn_id)
+    {
+        return;
+    }
     let error = |players: &[Player], m: &str| {
         if let Some(e) = players[seat].human() {
             e.send(ServerMsg::Error {
@@ -630,13 +735,19 @@ fn handle_input(
         }
     };
     match input.kind {
-        InputKind::Disconnected => players[seat].connected = false,
+        InputKind::Rejoined(_) => {}
+        InputKind::Disconnected => players[seat].link = Link::Away(Instant::now()),
         InputKind::Leave => {
-            players[seat].connected = false;
-            let humans_left = players.iter().any(|p| p.team == team && p.connected);
+            players[seat].link = Link::Gone;
+            if let Some(e) = players[seat].human() {
+                table.live.lock().unwrap().remove(&e.account_id);
+            }
+            let humans_left = players
+                .iter()
+                .any(|p| p.team == team && p.link != Link::Gone);
             // In cooperativa e in guerra le unità passano all'IA; la squadra si
             // arrende solo quando non resta nessun umano. Altrove abbandonare è una resa.
-            if !matches!(mode, Mode::Coop | Mode::War) || !humans_left {
+            if !matches!(table.mode, Mode::Coop | Mode::War) || !humans_left {
                 let a = Action::Concede(team);
                 if let Ok(ev) = battle.apply(a) {
                     actions.push(a);

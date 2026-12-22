@@ -22,6 +22,7 @@ La configurazione si fa con variabili d'ambiente:
 | `TACTICA_ADDR` | `127.0.0.1:7777` | indirizzo di ascolto |
 | `TACTICA_DB` | `sqlite://tactica.db` | database (`sqlite::memory:` per le prove) |
 | `TACTICA_TURN_SECS` | `60` | tempo per turno quando più umani sono in partita (PvP, cooperativa, guerre); alla scadenza l'IA completa il turno. Nelle partite in solitaria non c'è limite |
+| `TACTICA_RESUME_SECS` | `3600` | quanto una partita in solitaria aspetta chi ha perso la connessione prima di farla finire all'IA |
 | `TACTICA_AI_DELAY_MS` | `400` | pausa tra i turni dell'IA, perché il client possa seguirli |
 | `TACTICA_SESSION_DAYS` | `30` | durata dei token di accesso |
 | `TACTICA_BACKUP_DIR` | vuoto (backup disattivati) | cartella dei backup (`VACUUM INTO`, coerenti anche a server attivo) |
@@ -106,7 +107,7 @@ L'indirizzo è quello della connessione. Se la connessione arriva da localhost, 
 
 **Messaggi WebSocket:** al massimo 16 KB l'uno (oltre, la connessione si chiude). Ogni connessione ha 10 messaggi al secondo in media, con una scorta di 30 per i picchi (le mosse in partita non contano: la partita le elabora una per volta e valgono solo nel proprio turno); quelli in eccesso vengono scartati con l'avviso «troppi messaggi», e dopo 100 scarti la connessione si chiude.
 
-**Versione del client:** il client manda la sua versione (`regole.protocollo`, es. `4.1`) nell'header `X-Tactica-Version` e nel parametro `v` del WebSocket. Se non coincide con quella del server, la risposta è `426` con l'invito a scaricare l'ultima versione; le richieste senza versione (curl, strumenti, test) passano. La versione unisce `RULES_VERSION` e `PROTOCOL_VERSION` di `tactica-core`: quando un aggiornamento rende inservibili i client vecchi (messaggi, snapshot o rotte cambiate) si incrementa `PROTOCOL_VERSION`, si pubblicano i nuovi pacchetti e si aggiorna il server.
+**Versione del client:** il client manda la sua versione (`regole.protocollo`, es. `5.1`) nell'header `X-Tactica-Version` e nel parametro `v` del WebSocket. Se non coincide con quella del server, la risposta è `426` con l'invito a scaricare l'ultima versione; le richieste senza versione (curl, strumenti, test) passano. La versione unisce `RULES_VERSION` e `PROTOCOL_VERSION` di `tactica-core`: quando un aggiornamento rende inservibili i client vecchi (messaggi, snapshot o rotte cambiate) si incrementa `PROTOCOL_VERSION`, si pubblicano i nuovi pacchetti e si aggiorna il server.
 
 **Password dimenticate:** non si raccolgono indirizzi email, quindi non c'è un recupero automatico; un amministratore la reimposta dal pannello. La schermata d'accesso lo spiega.
 
@@ -303,7 +304,7 @@ Le durate si contano nei turni dell'unità colpita: diminuiscono alla fine di og
 - **Tipi di missione:**
   - **Assedio:** si vince sconfiggendo tutti i nemici.
   - **Caccia:** un campione nominato di 3 livelli più alto; abbatterlo basta per vincere.
-- **Abbandono:** se un giocatore se ne va o si disconnette, le sue unità passano all'IA. La squadra si arrende solo quando non resta nessun umano.
+- **Abbandono:** se un giocatore se ne va, le sue unità passano all'IA; se perde la connessione può rientrare (vedi «Rientro in partita»). La squadra si arrende solo quando non resta nessun umano.
 - **Ricompense:**
   - esperienza e punti risonanza per le proprie unità;
   - in caso di vittoria, monete pari a 150 + 50 per ogni livello di difficoltà oltre il primo (più il bonus del clan);
@@ -382,7 +383,8 @@ Connessione a `GET /ws?token=<token>`. Tutti i messaggi sono JSON con il campo `
 
 **Dal server al client:**
 
-- `welcome`
+- `welcome {username, in_match}`: con `in_match` segue subito `matched`, con lo stato attuale della partita da riprendere
+- `replaced`: la partita è stata ripresa da un'altra connessione dello stesso account
 - `queued`
 - `matched {mode, team, opponent, snapshot}`
 - `update {events, snapshot}`: arriva dopo ogni azione, anche dell'IA o dell'avversario
@@ -394,7 +396,7 @@ Lo `snapshot` è lo stato pubblico completo: mappa, unità, statuti, turno, unit
 **Regole di gestione:**
 
 - **Turni:** si accettano solo le azioni della squadra di turno; l'unica eccezione è la resa (`leave`), accettata in ogni momento.
-- **Disconnessione o tempo scaduto:** l'IA del server gioca al posto del giocatore, quindi la partita arriva sempre alla fine.
+- **Tempo scaduto o assenza prolungata:** l'IA del server gioca al posto del giocatore, quindi la partita arriva sempre alla fine (chi rientra riprende i comandi: vedi «Rientro in partita»).
 - **Fine partita:**
   - **PvE:** l'avversario IA ha le stesse classi e gli stessi livelli della squadra del giocatore;
   - **PvP:** l'ELO si aggiorna con K=32, a somma zero;
@@ -453,6 +455,16 @@ Gli amministratori si indicano con `TACTICA_ADMINS` (nomi utente separati da vir
 - `start_coins`: monete dei nuovi account (400);
 - `coins_pct`, `xp_pct`: percentuale di monete ed esperienza di fine partita (100 = normale; utile per eventi);
 - `achievement_coins`: monete in premio per i traguardi.
+
+## Rientro in partita
+
+Chi perde la connessione non perde la partita:
+
+- **Come:** aprire un nuovo WebSocket con lo stesso account basta. Il server risponde `welcome` con `in_match: true` e poi `matched` con lo stato attuale; anche `GET /api/me` riporta `in_match`.
+- **Attesa:** in solitaria la partita resta ferma per `TACTICA_RESUME_SECS` (un'ora), poi la finisce l'IA. Fra umani si aspetta al massimo un turno in tutto (`TACTICA_TURN_SECS`); da lì l'IA gioca al posto di chi manca, che può comunque rientrare fino alla fine.
+- **Due connessioni:** l'ultima prende il posto; la precedente riceve `replaced` e i suoi messaggi non contano più.
+- **Abbandono:** `leave` è definitivo, non si rientra.
+- **Limite:** le partite in corso vivono in memoria: se il server si riavvia, vanno perse.
 
 ## Deploy su Debian
 

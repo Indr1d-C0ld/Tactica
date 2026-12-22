@@ -29,11 +29,12 @@ static func label(text: String, size := 0, color := Color(0, 0, 0, 0)) -> Label:
 static func button(text: String, action: Callable) -> Button:
 	var b := Button.new()
 	b.text = text
-	b.pressed.connect(action)
+	# Prima il suono: l'azione può togliere il pulsante dallo schermo.
 	b.pressed.connect(func() -> void:
 		var sfx := b.get_node_or_null("/root/Sfx")
 		if sfx != null:
 			sfx.play("ui_click"))
+	b.pressed.connect(action)
 	b.mouse_entered.connect(func() -> void:
 		var sfx := b.get_node_or_null("/root/Sfx")
 		if sfx != null and not b.disabled:

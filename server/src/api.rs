@@ -86,6 +86,8 @@ struct Me {
     titles: Vec<String>,
     season: MySeason,
     is_admin: bool,
+    /// C'è una partita in corso da riprendere (basta aprire il WebSocket).
+    in_match: bool,
     /// Messaggio per tutti i giocatori (vuoto = nessuno).
     motd: String,
     maintenance: bool,
@@ -132,6 +134,7 @@ async fn me(State(s): State<AppState>, user: AuthUser) -> ApiResult<Json<Me>> {
     .fetch_optional(&mut *conn)
     .await?;
     drop(conn);
+    let in_match = s.live.lock().unwrap().contains_key(&user.id);
     let (motd, maintenance) = {
         let st = s.settings.read().unwrap();
         (st.motd.clone(), st.maintenance)
@@ -150,6 +153,7 @@ async fn me(State(s): State<AppState>, user: AuthUser) -> ApiResult<Json<Me>> {
             losses: mine.map_or(0, |m| m.2),
         },
         is_admin: user.is_admin,
+        in_match,
         motd,
         maintenance,
         new_achievements,

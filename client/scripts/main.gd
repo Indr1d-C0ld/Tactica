@@ -10,6 +10,10 @@ extends Control
 ##   --shots=CARTELLA      salva schermate PNG dei momenti salienti
 ##   --test-mouse          con --autoplay: prova passaggio e clic del mouse su una
 ##                         casella (esce con 0 se il gioco li vede, 1 altrimenti)
+##   --test-panel          con --autoplay: chiude otto turni con clic veri sui
+##                         pulsanti, anche col pannello pieno (0 se ci riesce)
+##   --test-reconnect      con --autoplay e un server: fa cadere la connessione a
+##                         metà partita e controlla che si rientri
 
 const UI := preload("res://scripts/ui.gd")
 const LoginScreen := preload("res://scripts/login.gd")

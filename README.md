@@ -83,7 +83,9 @@ Tutto è originale: regole, storia, nomi, grafica, musica ed effetti sonori. Mus
 - **Autoritativo:** il client invia solo intenzioni. Il server le valida con lo stesso motore di regole e tiene segreto il seed fino a fine partita, quindi nessuno può prevedere i tiri.
 - **Persistenza** su SQLite (WAL), con migrazioni automatiche e backup periodici coerenti.
 - **Sicurezza:** password Argon2id, token salvati solo come SHA-256, limiti ai tentativi di accesso e registrazione, servizio systemd isolato, TLS automatico con Caddy.
-- **Partite a turni senza fretta:** nelle partite in solitaria non c'è limite di tempo. Il limite per turno vale solo quando altri giocatori aspettano, e chi si disconnette viene sostituito dall'IA.
+- **Partite a turni senza fretta:** nelle partite in solitaria non c'è limite di tempo. Il limite per turno vale solo quando altri giocatori aspettano, e chi manca più a lungo di un turno viene sostituito dall'IA.
+- **Rientro in partita:** se cade la connessione, o si chiude il gioco, la partita aspetta (un'ora in solitaria) e si riprende da dove era, anche da un altro computer.
+- **Niente stalli:** nelle battaglie lunghe le cure si affievoliscono, così due guaritori non tengono in piedi lo scontro all'infinito.
 
 ## Immagini
 
@@ -129,7 +131,9 @@ Le icone degli oggetti: 37 basi, 16 leggendari, 32 consumabili (pozioni, bombe, 
 | rotella | zoom |
 | tasto centrale | orbita; con Maiusc sposta la vista |
 | F2 | cambia stile: nitido, pixel, SVGA, VGA |
-| «Suggerimento IA» | mostra la mossa consigliata |
+| «Fine turno» | sempre in fondo al pannello; poi si sceglie dove guardare |
+| «Mossa IA» | fa giocare all'IA la prossima mossa dell'unità |
+| «Abbandona» | resa, con un secondo clic di conferma |
 
 Ogni unità, nel suo turno, può muoversi e agire una volta. Prima di confermare un attacco vedi danno e probabilità di colpire. Tieni d'occhio gli Statuti in alto: violarli costa caro.
 
@@ -260,6 +264,7 @@ I pacchetti per i giocatori includono il motore [Godot Engine](https://godotengi
 - **Isometric battles** on seeded procedural maps with height, with four isometric views. Crisp full-resolution pixel art by default, plus optional VGA and SVGA era styles (with Bayer dithering). Reachable tiles and attack/spell ranges are highlighted.
 - **Statutes:** random battle rules; breaking one gets a unit suspended, then expelled.
 - **Progression:** 12 classes, 75 class abilities, 32 consumables (potions, bombs, spell scrolls) and procedurally generated gear. Abilities are learned from equipment and mastered with resonance points.
+- **Reconnect:** drop out or close the game and you resume the same battle; solo matches wait for you for an hour.
 - **Modes:** single-player campaign with tutorial, PvE, offline skirmish, ELO-matched PvP, 2-6 player co-op clan missions, clan wars (up to 6v6), clan tournaments, ranked seasons.
 - **Tech:**
   - deterministic rules engine in Rust (`core/`), shared by the authoritative server (axum, WebSocket, SQLite) and the Godot 4.7 client (GDExtension);

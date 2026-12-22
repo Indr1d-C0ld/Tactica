@@ -43,6 +43,7 @@ async fn start_with(tweak: impl FnOnce(&mut Config)) -> Server {
         register_per_hour: 1000,
         admins: vec!["boss".into()],
         tournament_match_hours: 72,
+        resume_secs: 3600,
         // I test sulle monete contano al centesimo: premi dei traguardi spenti,
         // tranne nel test dei traguardi.
         achievement_coins: false,
@@ -2484,4 +2485,154 @@ async fn achievements_unlock_and_notify() {
     let (st, other) = srv.get("/api/players/cacciatore/achievements", None).await;
     assert_eq!(st, 200);
     assert_eq!(other["unlocked"], book["unlocked"]);
+}
+
+/// Attende un messaggio che soddisfa `ok`, ignorando gli altri.
+async fn until(ws: &mut Ws, ok: impl Fn(&ServerMsg) -> bool) -> ServerMsg {
+    loop {
+        let m = next_msg(ws).await;
+        if ok(&m) {
+            return m;
+        }
+    }
+}
+
+/// Unità, stato e turno di una partita appena presentata.
+fn matched(m: ServerMsg) -> (Vec<usize>, tactica_core::Snapshot) {
+    match m {
+        ServerMsg::Matched { mine, snapshot, .. } => (mine, snapshot),
+        other => panic!("atteso Matched, non {other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rejoin_after_connection_loss() {
+    let srv = start().await;
+    let (tok, units) = srv.player("caduto").await;
+    let is_matched = |m: &ServerMsg| matches!(m, ServerMsg::Matched { .. });
+
+    // Senza partite, il benvenuto non promette nulla da riprendere.
+    let mut ws = connect(&srv.ws, &tok).await;
+    let ServerMsg::Welcome { in_match, .. } = next_msg(&mut ws).await else {
+        panic!()
+    };
+    assert!(!in_match);
+    ws.send(text(ClientMsg::Queue {
+        mode: Mode::Pve,
+        units: units.clone(),
+    }))
+    .await
+    .unwrap();
+    let (mine, _) = matched(until(&mut ws, is_matched).await);
+    // Si aspetta il proprio turno, poi la connessione cade.
+    let mut seen = 0;
+    while seen == 0 {
+        if let ServerMsg::Update { snapshot, .. } = next_msg(&mut ws).await
+            && snapshot.active.is_some_and(|a| mine.contains(&a))
+        {
+            seen = snapshot.turn;
+        }
+    }
+    drop(ws);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    // La partita aspetta: niente gioca al suo posto e il menu sa che è in corso.
+    let (_, me) = srv.get("/api/me", Some(&tok)).await;
+    assert_eq!(me["in_match"], true);
+    assert_eq!(srv.get("/api/me/matches", Some(&tok)).await.1["total"], 0);
+
+    // Al rientro ritrova le sue unità, allo stesso turno.
+    let mut ws = connect(&srv.ws, &tok).await;
+    let ServerMsg::Welcome { in_match, .. } = next_msg(&mut ws).await else {
+        panic!()
+    };
+    assert!(in_match);
+    let (again, snap) = matched(next_msg(&mut ws).await);
+    assert_eq!(again, mine);
+    assert_eq!(snap.turn, seen, "nessuno ha giocato durante l'assenza");
+    assert!(snap.active.is_some_and(|a| mine.contains(&a)));
+
+    // Una seconda connessione prende il posto della prima, che viene avvisata;
+    // la chiusura della vecchia non fa più uscire dalla partita.
+    let mut other = connect(&srv.ws, &tok).await;
+    let (_, snap) = matched(until(&mut other, is_matched).await);
+    until(&mut ws, |m| matches!(m, ServerMsg::Replaced)).await;
+    drop(ws);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    // E la partita si gioca fino in fondo dalla connessione nuova.
+    let action = ai::plan_turn(&Battle::from_snapshot(snap))[0];
+    other
+        .send(text(ClientMsg::Action { action }))
+        .await
+        .unwrap();
+    let ended = game_loop_with(&mut other, mine, None).await;
+    assert!(matches!(ended, ServerMsg::Ended { .. }));
+    let (_, me) = srv.get("/api/me", Some(&tok)).await;
+    assert_eq!(me["in_match"], false);
+    assert_eq!(srv.get("/api/me/matches", Some(&tok)).await.1["total"], 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn absent_or_leaving_players_do_not_block_matches() {
+    // In singolo, oltre l'attesa massima la partita finisce con l'IA.
+    let srv = start_with(|c| c.resume_secs = 1).await;
+    let (tok, units) = srv.player("sparito").await;
+    let mut ws = connect(&srv.ws, &tok).await;
+    ws.send(text(ClientMsg::Queue {
+        mode: Mode::Pve,
+        units,
+    }))
+    .await
+    .unwrap();
+    until(&mut ws, |m| matches!(m, ServerMsg::Matched { .. })).await;
+    drop(ws);
+    let mut total = 0;
+    for _ in 0..100 {
+        total = srv.get("/api/me/matches", Some(&tok)).await.1["total"]
+            .as_i64()
+            .unwrap();
+        if total == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert_eq!(total, 1, "la partita non è finita da sola");
+
+    // Fra umani chi manca fa aspettare al massimo un turno: l'altro finisce.
+    let srv = start_with(|c| c.turn_secs = 1).await;
+    let (a, ua) = srv.player("presente").await;
+    let (b, ub) = srv.player("assente").await;
+    let mut wa = connect(&srv.ws, &a).await;
+    let mut wb = connect(&srv.ws, &b).await;
+    for (ws, units) in [(&mut wa, ua), (&mut wb, ub)] {
+        ws.send(text(ClientMsg::Queue {
+            mode: Mode::Pvp,
+            units,
+        }))
+        .await
+        .unwrap();
+    }
+    until(&mut wb, |m| matches!(m, ServerMsg::Matched { .. })).await;
+    drop(wb);
+    let ended = game_loop(&mut wa, None).await;
+    assert!(matches!(ended, ServerMsg::Ended { .. }));
+
+    // Chi abbandona davvero non rientra.
+    let (c, uc) = srv.player("rinuncia").await;
+    let mut wc = connect(&srv.ws, &c).await;
+    wc.send(text(ClientMsg::Queue {
+        mode: Mode::Pve,
+        units: uc,
+    }))
+    .await
+    .unwrap();
+    until(&mut wc, |m| matches!(m, ServerMsg::Matched { .. })).await;
+    wc.send(text(ClientMsg::Leave)).await.unwrap();
+    until(&mut wc, |m| matches!(m, ServerMsg::Ended { .. })).await;
+    let mut wc = connect(&srv.ws, &c).await;
+    let ServerMsg::Welcome { in_match, .. } = next_msg(&mut wc).await else {
+        panic!()
+    };
+    assert!(!in_match);
 }

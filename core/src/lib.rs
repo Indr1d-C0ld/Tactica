@@ -24,7 +24,8 @@ pub mod unit;
 /// stesse azioni (e quindi la riproducibilità dei replay).
 /// 1: versione iniziale; 2: status alterati; 3: anche gli alleati bloccano il passaggio;
 /// 4: bottino dalle unità sconfitte, effetti degli oggetti generati, mappe più grandi con forme del terreno.
-pub const RULES_VERSION: u32 = 4;
+/// 5: le cure si affievoliscono nelle battaglie lunghe.
+pub const RULES_VERSION: u32 = 5;
 
 /// Versione del protocollo client-server (messaggi, snapshot, rotte usate
 /// dal client): cambia quando un client vecchio non funzionerebbe più.

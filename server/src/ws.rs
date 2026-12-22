@@ -59,6 +59,33 @@ struct Conn {
     current: Option<(mpsc::Sender<MatchInput>, usize)>,
 }
 
+/// Se l'account ha una partita in corso, questa connessione ne prende il posto.
+async fn resume(state: &AppState, conn: &Conn) {
+    let live = state.live.lock().unwrap().get(&conn.user.id).cloned();
+    let mut in_match = live.is_some();
+    conn.send(ServerMsg::Welcome {
+        username: conn.user.username.clone(),
+        in_match,
+    });
+    if let Some((input, seat)) = live {
+        in_match = input
+            .send(MatchInput {
+                seat,
+                conn_id: conn.id,
+                kind: InputKind::Rejoined(conn.tx.clone()),
+            })
+            .await
+            .is_ok();
+        if !in_match {
+            // Finita proprio adesso.
+            conn.send(ServerMsg::Welcome {
+                username: conn.user.username.clone(),
+                in_match,
+            });
+        }
+    }
+}
+
 impl Conn {
     fn send(&self, msg: ServerMsg) {
         let _ = self.tx.send(ToConn::Msg(msg));
@@ -89,9 +116,7 @@ async fn connection(mut socket: WebSocket, state: AppState, user: AuthUser) {
             tx: conn.tx.clone(),
         },
     );
-    conn.send(ServerMsg::Welcome {
-        username: conn.user.username.clone(),
-    });
+    resume(&state, &conn).await;
 
     // Secchio di gettoni: ogni messaggio ne consuma uno, si ricaricano col tempo.
     let mut tokens = MSG_BURST;
@@ -147,7 +172,7 @@ async fn connection(mut socket: WebSocket, state: AppState, user: AuthUser) {
                     ToConn::Msg(m) => m,
                     ToConn::Kick => break,
                 };
-                if matches!(msg, ServerMsg::Ended { .. }) {
+                if matches!(msg, ServerMsg::Ended { .. } | ServerMsg::Replaced) {
                     conn.current = None;
                 }
                 let json = serde_json::to_string(&msg).expect("serializzazione");
@@ -164,6 +189,7 @@ async fn connection(mut socket: WebSocket, state: AppState, user: AuthUser) {
         let _ = input
             .send(MatchInput {
                 seat,
+                conn_id: conn.id,
                 kind: InputKind::Disconnected,
             })
             .await;
@@ -208,6 +234,7 @@ async fn handle(state: &AppState, conn: &mut Conn, msg: ClientMsg) {
             let _ = input
                 .send(MatchInput {
                     seat: *seat,
+                    conn_id: conn.id,
                     kind: InputKind::Action(action),
                 })
                 .await;
@@ -217,6 +244,7 @@ async fn handle(state: &AppState, conn: &mut Conn, msg: ClientMsg) {
                 let _ = input
                     .send(MatchInput {
                         seat: *seat,
+                        conn_id: conn.id,
                         kind: InputKind::Leave,
                     })
                     .await;

@@ -22,6 +22,7 @@ Con l'esempio `balance` le squadre speculari vincono circa 50 e 50 (su 1000 batt
 | Colpire | 90% + fianco (15%) o spalle (30%) − schivata (unità e terreno) | |
 | Magia | `MAG × potenza / 100 × 2` ridotto dalla RES; elementi influenzati dal terreno (fulmine sull'acqua, ghiaccio sulla lava) | |
 | Abilità imparate dall'equipaggiamento | punti risonanza a fine battaglia; padronanza permanente | dettagli in [SERVER.md](SERVER.md#progressione) |
+| Cure nelle battaglie lunghe | piene per 8 giri (un giro = un turno per ogni unità schierata: 64 turni in un 4 contro 4), poi 8 punti percentuali in meno a giro, fino al 25%. Vale per abilità, consumabili e rigenerazione, non per la rianimazione | senza, al livello 30 circa una battaglia su sei finiva in pareggio per esaurimento dei turni; ora circa una su cinquanta |
 | Statuti di battaglia | 9 statuti estratti a caso; chi li viola viene sospeso e poi espulso | |
 | Status alterati | 8 status, durate nei turni dell'unità | dettagli in [SERVER.md](SERVER.md#status-alterati) |
 | Bottino | le unità KO possono lasciare un oggetto; lo raccoglie l'avversario che si ferma sulla casella | dettagli in [SERVER.md](SERVER.md#bottino-e-oggetti-generati) |
@@ -90,4 +91,4 @@ Con queste mappe le partite simulate durano in media 85-95 turni.
 - Il motore usa solo interi e un generatore pseudocasuale SplitMix64 con seed.
 - A parità di seed e di azioni lo stato finale è identico, verificato con un hash.
 - Lo stesso motore gira sul server (che è l'autorità), nel client (anteprime, suggerimenti, schermaglia offline) e nei test. Per questo i replay si riproducono esattamente.
-- `RULES_VERSION` (oggi 3) cambia quando cambiano le regole: un replay si riproduce solo con un motore della stessa versione.
+- `RULES_VERSION` (oggi 5) cambia quando cambiano le regole: un replay si riproduce solo con un motore della stessa versione.

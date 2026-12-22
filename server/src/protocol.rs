@@ -129,7 +129,12 @@ pub struct RpGain {
 pub enum ServerMsg {
     Welcome {
         username: String,
+        /// C'è una partita da riprendere: segue subito `Matched` con lo stato attuale.
+        #[serde(default)]
+        in_match: bool,
     },
+    /// La partita è stata ripresa da un'altra connessione dello stesso account.
+    Replaced,
     Queued {
         mode: Mode,
     },

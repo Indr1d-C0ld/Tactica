@@ -88,6 +88,9 @@ func ws_connect() -> void:
 	_ws.inbound_buffer_size = 1 << 22
 	_ws.outbound_buffer_size = 1 << 20
 	_ws.max_queued_packets = 4096
+	# Senza risposta a un ping la connessione si considera caduta: una rete
+	# sparita non chiude il socket da sola.
+	_ws.heartbeat_interval = 10.0
 	_ws.connect_to_url(url + "/ws?token=" + token.uri_encode() + "&v=" + VERSION.uri_encode())
 
 
@@ -96,6 +99,13 @@ func ws_close() -> void:
 		_ws.close()
 		_ws = null
 	_pending.clear()
+
+
+## Fa cadere la connessione senza saluti, come una rete che sparisce (per le prove).
+func ws_drop() -> void:
+	_ws = null
+	_pending.clear()
+	ws_closed.emit()
 
 
 func ws_send(msg: Dictionary) -> void:
@@ -124,8 +134,10 @@ func _process(_delta: float) -> void:
 		WebSocketPeer.STATE_OPEN:
 			while not _pending.is_empty():
 				_ws.send_text(_pending.pop_front())
-			while _ws.get_available_packet_count() > 0:
-				var raw := _ws.get_packet().get_string_from_utf8()
+			# Chi riceve un messaggio può chiudere o rifare la connessione.
+			var ws := _ws
+			while _ws == ws and ws.get_available_packet_count() > 0:
+				var raw := ws.get_packet().get_string_from_utf8()
 				var msg: Variant = JSON.parse_string(raw)
 				if msg is Dictionary:
 					ws_message.emit(msg, raw)

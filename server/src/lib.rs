@@ -42,6 +42,9 @@ pub struct AppState {
     pub lobby: Arc<Mutex<lobby::Lobby>>,
     /// Account attualmente in partita (un roster non può giocare due partite insieme).
     pub busy: Arc<Mutex<HashSet<i64>>>,
+    /// Posto di ogni giocatore nella partita in corso, per rientrare dopo aver
+    /// perso la connessione (chi abbandona ne esce).
+    pub live: game::LiveSeats,
     pub next_conn: Arc<AtomicU64>,
     pub limiter: Arc<ratelimit::Limiter>,
     /// Impostazioni di gioco modificabili dal pannello admin.
@@ -83,6 +86,7 @@ impl AppState {
             config: Arc::new(config),
             lobby: Arc::default(),
             busy: Arc::default(),
+            live: Arc::default(),
             next_conn: Arc::new(AtomicU64::new(1)),
             limiter: Arc::default(),
             settings: Arc::new(RwLock::new(settings)),
@@ -101,6 +105,7 @@ impl AppState {
             db,
             config,
             busy,
+            live,
             next_conn,
             limiter,
             settings,
@@ -117,6 +122,7 @@ impl AppState {
                     config: config.clone(),
                     lobby,
                     busy: busy.clone(),
+                    live: live.clone(),
                     next_conn: next_conn.clone(),
                     limiter: limiter.clone(),
                     settings: settings.clone(),
@@ -141,6 +147,7 @@ impl AppState {
             db,
             config,
             busy,
+            live,
             next_conn,
             limiter,
             settings,
@@ -161,6 +168,7 @@ impl AppState {
                     config: config.clone(),
                     lobby,
                     busy: busy.clone(),
+                    live: live.clone(),
                     next_conn: next_conn.clone(),
                     limiter: limiter.clone(),
                     settings: settings.clone(),

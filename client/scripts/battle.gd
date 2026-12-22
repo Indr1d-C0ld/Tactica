@@ -74,6 +74,15 @@ var _hint: RichTextLabel
 ## Testo della barra in basso per la modalità attuale (senza le informazioni sulla casella).
 var _base_hint := ""
 var _overlay: Control
+## Velo dietro la finestra al centro.
+var _dim: Control
+## Comandi sempre visibili in fondo al pannello: fine turno, mossa dell'IA, resa.
+var _footer: VBoxContainer
+var _style_button: Button
+## Connessione persa: si riprova finché la partita non torna o non è finita.
+var _offline := false
+var _retries := 0
+const RETRY_SECS := 3.0
 
 
 func setup_online(matched: Dictionary, raw: String) -> void:
@@ -118,7 +127,7 @@ func _ready() -> void:
 	_build_ui()
 	if online:
 		Net.ws_message.connect(_on_ws)
-		Net.ws_closed.connect(func() -> void: _log_line("[color=#f66]Connessione chiusa dal server[/color]"))
+		Net.ws_closed.connect(_on_ws_closed)
 	refresh()
 	board.set_map(snapshot["map"])
 	_fit_board()
@@ -209,8 +218,15 @@ func _build_ui() -> void:
 	card_row.add_child(_card_head)
 	left.add_child(card_row)
 	left.add_child(_card)
+	left.add_child(_view_row())
+	# Le abilità possono essere tante: scorrono. Quel che serve a chiudere il
+	# turno sta fuori dallo scorrimento, sempre raggiungibile.
 	_actions = UI.vbox(4)
-	left.add_child(_actions)
+	var scroll := UI.scroll(_actions)
+	scroll.custom_minimum_size = Vector2(0, 96)
+	left.add_child(scroll)
+	_footer = UI.vbox(4)
+	left.add_child(_footer)
 	var lp := UI.panel(left)
 	lp.set_anchors_and_offsets_preset(Control.PRESET_LEFT_WIDE)
 	lp.offset_top = 48
@@ -295,7 +311,7 @@ func cycle_style() -> void:
 	cfg.set_value("view", "style", _style)
 	cfg.save(VIEW_CFG)
 	_fit_board()
-	_rebuild_actions()
+	_style_button.text = str(STYLES[_style]["name"])
 
 
 func _vp_mouse() -> Vector2:
@@ -337,6 +353,9 @@ func refresh() -> void:
 		_top.text = "%s · %s · Statuti: %s · Avversario: %s · Tu: squadra %s" % [
 			turn_txt, engine.biome_name(), ", ".join(engine.statute_names()), opponent,
 			"blu" if my_team == 0 else "rossa"]
+	var healing := engine.healing_pct()
+	if healing < 100:
+		_top.text += " · Cure al %d%%" % healing
 	_show_card(_active())
 	_rebuild_actions()
 
@@ -443,18 +462,25 @@ func _delta(now: int, base: int) -> String:
 	return str(now)
 
 
+## Telecamera e stile; i comandi da tastiera e mouse sono nei suggerimenti.
+func _view_row() -> Control:
+	var view := UI.hbox(4)
+	for b in [["<", func() -> void: board.rotate_by(-90.0), "Ruota la mappa (Q)"],
+			[">", func() -> void: board.rotate_by(90.0), "Ruota la mappa (E)"],
+			["Vista", func() -> void: board.reset_view(),
+				"Vista iniziale (R)\nRotella: zoom\nTasto centrale: orbita, con Maiusc sposta"]]:
+		var btn := UI.button(b[0], b[1])
+		btn.tooltip_text = b[2]
+		view.add_child(btn)
+	_style_button = UI.button(str(STYLES[_style]["name"]), cycle_style)
+	_style_button.tooltip_text = "Stile grafico (F2)"
+	view.add_child(_style_button)
+	return view
+
+
 func _rebuild_actions() -> void:
 	UI.clear(_actions)
-	var view := UI.hbox(4)
-	view.add_child(UI.button("<", func() -> void: board.rotate_by(-90.0)))
-	view.add_child(UI.button(">", func() -> void: board.rotate_by(90.0)))
-	view.add_child(UI.button("Vista", func() -> void: board.reset_view()))
-	view.add_child(UI.button(str(STYLES[_style]["name"]), cycle_style))
-	_actions.add_child(view)
-	var help := UI.label("Q/E ruota · rotella zoom · tasto centrale: orbita (Maiusc: sposta) · F2 stile", 11, UI.MUTED)
-	help.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	help.custom_minimum_size = Vector2(220, 0)
-	_actions.add_child(help)
+	UI.clear(_footer)
 	if ended:
 		return
 	if not my_turn():
@@ -465,6 +491,8 @@ func _rebuild_actions() -> void:
 		_actions.add_child(UI.label(who if not busy else "In attesa...", 0, UI.MUTED))
 		if mode != "idle":
 			_set_mode("idle")
+		if online:
+			_footer.add_child(_leave_button())
 		return
 	var a := _active()
 	if not bool(snapshot["moved"]):
@@ -478,6 +506,7 @@ func _rebuild_actions() -> void:
 			if ab.get("status") != null:
 				txt += " · " + str(ab["status"])
 			var b := UI.button(txt, func() -> void: _set_mode("ability", key))
+			_fit_text(b)
 			b.disabled = not bool(ab["usable"])
 			_actions.add_child(b)
 		# Consumabili della borsa: usarne uno è l'azione del turno.
@@ -489,23 +518,57 @@ func _rebuild_actions() -> void:
 			var item_key := str(it["key"])
 			var sl: int = slot
 			var ib := UI.button("◈ " + str(it["name"]), func() -> void: _set_mode("item", str(sl)))
+			_fit_text(ib)
 			ib.tooltip_text = Items.plain(Items.describe(item_key))
 			ib.add_theme_color_override("font_color", Items.color_of(item_key))
 			_actions.add_child(ib)
-	_actions.add_child(UI.button("Fine turno", func() -> void:
-		_set_mode("facing")
-		_rebuild_actions()))
-	_actions.add_child(HSeparator.new())
-	_actions.add_child(UI.button("Suggerimento IA", _ai_step))
-	if online:
-		_actions.add_child(UI.button("Abbandona", func() -> void: Net.ws_send({"type": "leave"})))
 	if mode == "facing":
+		_footer.add_child(UI.label("Dove guarda a fine turno?", 0, UI.ACCENT))
 		var row := UI.hbox(4)
 		for d in DIR_NAMES:
 			var key: String = d[0]
 			row.add_child(UI.button(d[1], func() -> void: _send(TacticaEngine.make_end_turn(key))))
-		_actions.add_child(UI.label("Direzione di fine turno:", 0, UI.ACCENT))
-		_actions.add_child(row)
+		_footer.add_child(row)
+		_footer.add_child(UI.button("Annulla", func() -> void:
+			_set_mode("idle")
+			_rebuild_actions()))
+		return
+	_footer.add_child(UI.button("Fine turno", func() -> void:
+		_set_mode("facing")
+		_rebuild_actions()))
+	var last := UI.hbox(4)
+	var ai := UI.button("Mossa IA", _ai_step)
+	ai.tooltip_text = "Fa scegliere e giocare all'IA la prossima mossa di questa unità"
+	last.add_child(ai)
+	if online:
+		last.add_child(_leave_button())
+	_footer.add_child(last)
+
+
+## I nomi lunghi si accorciano: il pannello resta largo uguale per ogni unità,
+## così la mappa non si sposta. Il testo intero è nel suggerimento.
+func _fit_text(b: Button) -> void:
+	b.tooltip_text = b.text
+	b.clip_text = true
+	b.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+
+
+## Abbandonare è una resa: serve un secondo clic entro pochi secondi.
+func _leave_button() -> Button:
+	var b := UI.button("Abbandona", func() -> void: pass)
+	b.pressed.connect(func() -> void:
+		if b.has_meta("sure"):
+			Net.ws_send({"type": "leave"})
+			return
+		b.set_meta("sure", true)
+		b.text = "Confermi?"
+		b.add_theme_color_override("font_color", UI.BAD)
+		await get_tree().create_timer(4.0).timeout
+		if is_instance_valid(b):
+			b.remove_meta("sure")
+			b.text = "Abbandona"
+			b.remove_theme_color_override("font_color"))
+	return b
 
 
 func _set_mode(m: String, ability := "") -> void:
@@ -821,6 +884,15 @@ func _autoplay_tick() -> void:
 			shots_taken["mouse"] = true
 			await _test_mouse()
 		return
+	if main.opts.has("test-panel"):
+		await _test_panel()
+		return
+	if main.opts.has("test-reconnect") and my_actions == 4 and not shots_taken.has("caduta"):
+		# La rete cade durante il proprio turno; poi la partita continua da sola.
+		shots_taken["caduta"] = int(snapshot["turn"])
+		Net.ws_drop()
+		await main.shot("connessione_persa")
+		return
 	if not shots_taken.has("inizio"):
 		shots_taken["inizio"] = true
 		await get_tree().create_timer(0.3).timeout
@@ -896,8 +968,60 @@ func _ability_key(variant: String) -> String:
 
 # ------------------------------------------------------------------ server
 
+## Connessione caduta: la partita sul server aspetta, qui si riprova a entrare.
+func _on_ws_closed() -> void:
+	if ended:
+		return
+	if not _offline:
+		_offline = true
+		_retries = 0
+		busy = true
+		_set_mode("idle")
+		_rebuild_actions()
+		_log_line("[color=#f66]Connessione persa[/color]")
+	_retries += 1
+	_show_overlay("[font_size=33][b]Connessione persa[/b][/font_size]\nLa partita ti aspetta: provo a rientrare...\n[color=#999]Tentativo %d[/color]" % _retries,
+		[["Torna al menu", func() -> void: main.show_menu()]])
+	await get_tree().create_timer(RETRY_SECS if _retries > 1 else 0.5).timeout
+	if is_inside_tree() and _offline and not ended:
+		Net.ws_connect()
+
+
+## Rientrati: si riparte dallo stato attuale della partita.
+func _resume(raw: String) -> void:
+	if shots_taken.has("caduta"):
+		printerr("RIENTRO turno %d -> %d, tentativi %d" % [shots_taken["caduta"],
+			int(JSON.parse_string(raw)["snapshot"]["turn"]), _retries])
+	_offline = false
+	busy = false
+	engine.set_snapshot_from_message(raw)
+	_close_overlay()
+	_log_line("[color=#7f7]Di nuovo in partita[/color]")
+	refresh()
+	_after_change()
+
+
+## La partita non è più raggiungibile da qui: si può solo tornare al menu.
+func _leave_battle(title: String, text: String) -> void:
+	ended = true
+	_offline = false
+	_rebuild_actions()
+	_show_overlay("[font_size=33][b]%s[/b][/font_size]\n%s" % [title, text],
+		[["Torna al menu", func() -> void: main.show_menu()]])
+	if main.autoplay():
+		await main.shot("partita_lasciata")
+		main.finish(0, "partita lasciata: " + title)
+
+
 func _on_ws(msg: Dictionary, raw: String) -> void:
 	match str(msg.get("type", "")):
+		"welcome":
+			if _offline and not bool(msg.get("in_match", false)):
+				_leave_battle("Partita conclusa", "Questa partita non è più in corso. Se è finita mentre eri scollegato, trovi l'esito in Statistiche, «Le mie partite».")
+		"matched":
+			_resume(raw)
+		"replaced":
+			_leave_battle("Partita ripresa altrove", "Il tuo account è rientrato in questa partita da un'altra finestra o da un altro computer.")
 		"update":
 			engine.set_snapshot_from_message(raw)
 			busy = false
@@ -906,6 +1030,8 @@ func _on_ws(msg: Dictionary, raw: String) -> void:
 			_tutorial_events(msg)
 			_after_change()
 		"error":
+			if _offline:
+				return
 			busy = false
 			_log_line("[color=#f66]%s[/color]" % msg.get("message", "errore"))
 			_rebuild_actions()
@@ -917,6 +1043,7 @@ func _on_ws(msg: Dictionary, raw: String) -> void:
 
 func _show_end_online(msg: Dictionary) -> void:
 	ended = true
+	_offline = false
 	Sfx.jingle("victory" if str(msg["result"]) == "win" else "defeat")
 	_rebuild_actions()
 	var result := str(msg["result"])
@@ -983,8 +1110,18 @@ func _show_end_local() -> void:
 		main.finish(0, "schermaglia %s turni=%d hash=%d" % [title, int(snapshot["turn"]), engine.state_hash()])
 
 
+func _close_overlay() -> void:
+	for n in [_overlay, _dim]:
+		if n != null:
+			n.queue_free()
+	_overlay = null
+	_dim = null
+
+
 func _show_overlay(bbcode: String, buttons: Array) -> void:
+	_close_overlay()
 	var dim := ColorRect.new()
+	_dim = dim
 	dim.color = Color(0, 0, 0, 0.55)
 	UI.full_rect(dim)
 	add_child(dim)
@@ -1041,3 +1178,57 @@ func _test_mouse() -> void:
 	var moved := bool(snapshot["moved"]) and Vector2i(int(units[a]["x"]), int(units[a]["y"])) == dest
 	main.finish(0 if hover_ok and moved else 1, "MOUSE casella=%s passaggio=%s clic=%s (raggiungibili %d, mio turno %s, occupato %s, modo %s, attiva %d)" % [
 		dest, hover_ok, moved, reach.size(), my_turn(), busy, mode, _active()])
+
+
+## Centro di un elemento dell'interfaccia, se è tutto dentro lo schermo.
+func _on_screen(c: Control) -> bool:
+	return get_viewport_rect().encloses(c.get_global_rect())
+
+
+func _click(at: Vector2) -> void:
+	for down in [true, false]:
+		var ev := InputEventMouseButton.new()
+		ev.button_index = MOUSE_BUTTON_LEFT
+		ev.pressed = down
+		ev.position = at
+		ev.global_position = at
+		get_viewport().push_input(ev, true)
+		await get_tree().process_frame
+
+
+func _footer_button(text: String) -> Button:
+	for b in _footer.find_children("*", "Button", true, false):
+		if (b as Button).text == text:
+			return b
+	return null
+
+
+## Prova del pannello (`--test-panel`): per i primi turni chiude il turno con
+## clic veri su «Fine turno» e su una direzione, senza essersi mossi né aver
+## agito, anche con molte abilità e una scheda lunga. Esce con 0 se ci riesce.
+func _test_panel() -> void:
+	var turn := int(snapshot["turn"])
+	var tries := int(shots_taken.get("panel", 0))
+	if tries >= 8:
+		main.finish(0, "PANNELLO %d turni chiusi con il mouse" % tries)
+		return
+	shots_taken["panel"] = tries + 1
+	if tries % 2 == 1:
+		# Caso peggiore: borsa piena, tante abilità, status e sanzioni.
+		for i in 10:
+			_actions.add_child(UI.button("Abilità in più %d" % i, func() -> void: pass))
+		_card.text += "\nVeleno (3), Lentezza (2), Silenzio (2), Zavorra (1)\nTua unità\nSanzioni: 1"
+	for step in ["Fine turno", ["Nord", "Est", "Sud", "Ovest"][tries % 4]]:
+		await get_tree().process_frame
+		await get_tree().process_frame
+		var b := _footer_button(step)
+		if b == null or not _on_screen(b):
+			main.finish(1, "PANNELLO «%s» non raggiungibile: %s su schermo %s" % [
+				step, b.get_global_rect() if b != null else "assente", get_viewport_rect().size])
+			return
+		if step == "Fine turno":
+			await main.shot("pannello_%d" % tries)
+		await _click(b.get_global_rect().get_center())
+	await get_tree().process_frame
+	if int(snapshot["turn"]) == turn:
+		main.finish(1, "PANNELLO il turno %d non si è chiuso" % turn)

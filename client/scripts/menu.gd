@@ -174,6 +174,11 @@ func reload() -> void:
 		var adm := _tab("Admin")
 		_admin_view = AdminView.new()
 		adm.add_child(_admin_view)
+	if bool(me.get("in_match", false)):
+		# Una connessione nuova riprende il posto: il server risponde con la partita.
+		_say("Rientro nella partita in corso...")
+		Net.ws_close()
+		Net.ws_connect()
 	_build_play()
 	_build_roster()
 	_build_shop()

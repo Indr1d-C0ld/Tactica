@@ -19,6 +19,12 @@ use crate::unit::{Condition, Unit, UnitId, UnitSetup};
 
 pub const MAX_TURNS: u32 = 400;
 pub const CT_READY: i32 = 100;
+/// Affaticamento: dopo `FATIGUE_ROUNDS` giri (un giro = un turno per ogni unità
+/// schierata) le cure perdono `FATIGUE_STEP` punti percentuali a giro, fino a
+/// `FATIGUE_MIN`. Senza, due guaritori possono compensare i danni all'infinito.
+pub const FATIGUE_ROUNDS: i32 = 8;
+pub const FATIGUE_STEP: i32 = 8;
+pub const FATIGUE_MIN: i32 = 25;
 
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -586,6 +592,13 @@ impl Battle {
             .collect()
     }
 
+    /// Efficacia percentuale delle cure in questo turno (100 = piena).
+    pub fn healing_pct(&self) -> i32 {
+        let n = self.units.len().max(1) as i32;
+        let over = (self.turn as i32 - FATIGUE_ROUNDS * n).max(0);
+        (100 - over * FATIGUE_STEP / n).max(FATIGUE_MIN)
+    }
+
     /// Effetti previsti (deterministici, senza variazione) dell'abilità.
     pub fn outcomes(&self, idx: usize, from: Pos, ability: AbilityId, target: Pos) -> Vec<Outcome> {
         self.outcomes_cast(idx, from, ability.into(), target)
@@ -653,8 +666,14 @@ impl Battle {
                     }
                     (100, 0, false)
                 }
-                Kind::Heal if ab.fixed => (100, fixed, true),
-                Kind::Heal => (100, mag * ab.power / 100 * 2, true),
+                Kind::Heal => {
+                    let full = if ab.fixed {
+                        fixed
+                    } else {
+                        mag * ab.power / 100 * 2
+                    };
+                    (100, full * self.healing_pct() / 100, true)
+                }
                 Kind::Physical => {
                     let raw = u.stats.atk * ab.power / 100 * 2;
                     let def = t.stats.def + tile.terrain.def_bonus();
@@ -1046,6 +1065,7 @@ impl Battle {
 
     /// Effetti di fine turno dell'unità: veleno, rigenerazione, durate.
     fn end_of_turn_effects(&mut self, idx: usize, ev: &mut Vec<Event>) {
+        let healing = self.healing_pct();
         let u = &mut self.units[idx];
         if !u.is_active() {
             return;
@@ -1071,7 +1091,7 @@ impl Battle {
         }
         let gear_regen = u.gear_effects().regen_pct;
         if gear_regen > 0 && !u.has(Status::Regen) {
-            let amount = (u.stats.max_hp * gear_regen / 100)
+            let amount = (u.stats.max_hp * gear_regen / 100 * healing / 100)
                 .max(1)
                 .min(u.stats.max_hp - u.hp);
             if amount > 0 {
@@ -1085,7 +1105,7 @@ impl Battle {
             }
         }
         if u.has(Status::Regen) {
-            let amount = tick.min(u.stats.max_hp - u.hp);
+            let amount = (tick * healing / 100).max(1).min(u.stats.max_hp - u.hp);
             if amount > 0 {
                 u.hp += amount;
                 ev.push(Event::Healed {
